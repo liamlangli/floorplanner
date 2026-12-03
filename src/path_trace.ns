@@ -1,0 +1,302 @@
+use std
+use simd
+use shader
+
+lit pi = 3.14159265
+lit inv_pi = 0.318309886
+lit ray_offset = 0.00065
+lit full_path_vertices = 7
+lit motion_path_vertices = 3
+lit path_accumulation_stride = 4
+
+struct brdf {
+    value: float3,
+    pdf: f32
+}
+
+fn unit_sqrt(x: f32) f32 {
+    return sqrt(maximum(0.0, x) as f64) as f32
+}
+
+fn local_direction(n: float3, cosine: f32, phi: f32) float3 {
+    let axis = make_float3(0, 1, 0)
+    if abs(n.y) > 0.96 { axis = make_float3(1, 0, 0) }
+    let tangent = normalize3(cross3(axis, n))
+    let bitangent = cross3(n, tangent)
+    let radius = unit_sqrt(1.0 - cosine * cosine)
+    let x = (cos(phi as f64) as f32) * radius
+    let y = (sin(phi as f64) as f32) * radius
+    return add3(mul3(n, cosine), add3(mul3(tangent, x), mul3(bitangent, y)))
+}
+
+fn smith(cosine: f32, a2: f32) f32 {
+    return 2.0 * cosine / maximum(cosine + unit_sqrt(a2 + (1.0 - a2) * cosine * cosine), 0.000001)
+}
+
+fn specular_probability(m: material) f32 {
+    return 0.23 + 0.63 * m.metallic
+}
+
+fn surface_brdf(m: material, view_dir: float3, light_dir: float3) brdf {
+    let nv = clamp_unit(dot3(m.normal, view_dir))
+    let nl = clamp_unit(dot3(m.normal, light_dir))
+    let value = make_float3(0, 0, 0)
+    if nv <= 0.00001 || nl <= 0.00001 { return brdf { value, 0.0 } }
+    let half_vector = normalize3(add3(view_dir, light_dir))
+    let nh = clamp_unit(dot3(m.normal, half_vector))
+    let vh = maximum(dot3(view_dir, half_vector), 0.00001)
+    let alpha = m.roughness * m.roughness
+    let a2 = alpha * alpha
+    let term = nh * nh * (a2 - 1.0) + 1.0
+    let distribution = a2 / (pi * term * term)
+    let base = add3(mul3(make_float3(0.04, 0.04, 0.04), 1.0 - m.metallic), mul3(m.albedo, m.metallic))
+    let s = 1.0 - vh
+    let fresnel = add3(base, mul3(sub3(make_float3(1, 1, 1), base), s * s * s * s * s))
+    let normal_pdf = distribution * smith(nv, a2) / (4.0 * nv)
+    let specular = mul3(fresnel, normal_pdf * smith(nl, a2) / nl)
+    let diffuse = mul3(hadamard3(sub3(make_float3(1, 1, 1), fresnel), m.albedo), (1.0 - m.metallic) * inv_pi)
+    let p = specular_probability(m)
+    // Reflection Jacobian cancels the V·H factor in the GGX visible-normal PDF.
+    return brdf { add3(diffuse, specular), (1.0 - p) * nl * inv_pi + p * normal_pdf }
+}
+
+fn sample_brdf(m: material, view_dir: float3, u: f32, v: f32, selector: f32) float3 {
+    if selector >= specular_probability(m) {
+        return local_direction(m.normal, unit_sqrt(1.0 - u), 2.0 * pi * v)
+    }
+    let alpha = m.roughness * m.roughness
+    // GGX visible-normal sampling by spherical caps (Deliot, Heitz and Belcour).
+    let stretched = normalize3(add3(mul3(view_dir, alpha), mul3(m.normal, (1.0 - alpha) * dot3(m.normal, view_dir))))
+    let cap_z = 1.0 - u * (1.0 + dot3(stretched, m.normal))
+    let cap = local_direction(m.normal, cap_z, 2.0 * pi * v)
+    let halfway = add3(stretched, cap)
+    let half_vector = normalize3(add3(mul3(halfway, alpha), mul3(m.normal, (1.0 - alpha) * dot3(m.normal, halfway))))
+    return sub3(mul3(half_vector, 2.0 * dot3(view_dir, half_vector)), view_dir)
+}
+
+fn skylight(d: float3) float3 {
+    let up = unit_sqrt(clamp_unit(d.y))
+    if d.y < 0.0 { return make_float3(0.20, 0.175, 0.145) }
+    return add3(make_float3(1.78, 1.92, 2.09), mul3(make_float3(0.98, 1.37, 2.15), up))
+}
+
+fn inside_room(p: float3, room: room_bounds) bool {
+    return p.x > room.left && p.x < room.right && p.z > room.back && p.z < room.front && p.y > 0.0 && p.y < room.top
+}
+
+fn window_pdf(o: float3, d: float3, room: room_bounds) f32 {
+    let wall = room_wall(room.window_face)
+    let facing = dot3(d, wall.inward)
+    if facing >= -0.00001 || !inside_room(o, room) { return 0.0 }
+    let t = dot3(sub3(wall.origin, o), wall.inward) / facing
+    let p = add3(o, mul3(d, t))
+    let u = dot3(p, wall.tangent)
+    if p.y < room.sill || p.y > room.sill + window_height || abs(u - room.window_center) > window_half_span { return 0.0 }
+    return t * t / (window_height * (2.0 * window_half_span) * -facing)
+}
+
+fn intersect_trace_scene(r: ray, limit: f32, hidden: i32, any_hit: bool, excluded: i32) hit {
+    return intersect_scene_excluding(r, limit, hidden, any_hit, shader_root_f32(8) as i32, false, excluded)
+}
+
+fn sample_window(o: float3, geom_normal: float3, view_dir: float3, m: material, u: f32, v: f32, room: room_bounds, mis: bool, excluded: i32) float3 {
+    let darkness = make_float3(0, 0, 0)
+    let wall = room_wall(room.window_face)
+    let point = wall_point(wall, room.window_center + (2.0 * v - 1.0) * window_half_span, room.sill + window_height * u, 0.0)
+    let delta = sub3(point, o)
+    let distance_squared = dot3(delta, delta)
+    let d = mul3(delta, 1.0 / unit_sqrt(maximum(distance_squared, 0.00000001)))
+    if dot3(geom_normal, d) <= 0.0 { return darkness }
+    let facing = -dot3(d, wall.inward)
+    if facing <= 0.00001 { return darkness }
+    let pdf = distance_squared / (window_height * (2.0 * window_half_span) * facing)
+    let bsdf = surface_brdf(m, view_dir, d)
+    if pdf <= 0.0 || bsdf.pdf <= 0.0 { return darkness }
+    // Continue past the portal so that the window frame and exterior also cast shadows.
+    if intersect_trace_scene(ray { o, d }, 1000.0, 0, true, excluded).finish != 0 { return darkness }
+    let weight = 1.0
+    if mis { weight = power_heuristic(pdf, bsdf.pdf) }
+    return mul3(hadamard3(skylight(d), bsdf.value), clamp_unit(dot3(m.normal, d)) * weight / pdf)
+}
+
+fn sample_sun(o: float3, geom_normal: float3, view_dir: float3, m: material, u: f32, v: f32, excluded: i32) float3 {
+    let darkness = make_float3(0, 0, 0)
+    let sun_axis = normalize3(make_float3(-0.84, 0.51, -0.24))
+    let d = local_direction(sun_axis, 1.0 - u * 0.00027, v * 2.0 * pi)
+    if dot3(geom_normal, d) <= 0.0 { return darkness }
+    let bsdf = surface_brdf(m, view_dir, d)
+    if bsdf.pdf <= 0.0 { return darkness }
+    if intersect_trace_scene(ray { o, d }, 1000.0, 0, true, excluded).finish != 0 { return darkness }
+    return mul3(hadamard3(make_float3(4.7, 3.60, 2.43), bsdf.value), clamp_unit(dot3(m.normal, d)))
+}
+
+fn progressive_sample(pixel: u32, index: u32, stride: u32, dimension: u32) f32 {
+    // Randomly shifted generalized golden-ratio lattice, with exact 32-bit wrapping.
+    let shift = random_bits(pixel + dimension * 2654435761u)
+    return ((shift + index * stride) >> 8u) as f32 / 16777216.0
+}
+
+fn bounce_sample(pixel: u32, index: u32, bounce: i32, dimension: u32, stride: u32) f32 {
+    if bounce == 0 { return progressive_sample(pixel, index, stride, dimension + 2u) }
+    return random(pixel + index * 179424673u + (bounce as u32) * 19u + dimension)
+}
+
+fn trace_path(camera_ray: ray, pixel: u32, index: u32, hidden: i32, room: room_bounds, vertices: i32, excluded: i32) float4 {
+    let r = camera_ray
+    let throughput = make_float3(1, 1, 1)
+    let color = make_float3(0, 0, 0)
+    let depth = 0.0
+    let last_pdf = 0.0
+    for bounce in 0 to vertices {
+        let primary_mask = 0
+        if bounce == 0 { primary_mask = hidden }
+        let h = intersect_trace_scene(r, 1000.0, primary_mask, false, excluded)
+        if h.finish == 0 {
+            if bounce == 0 { return float4 { 0.51, 0.556, 0.526, 0.0 } }
+            let pdf = window_pdf(r.origin, r.direction, room)
+            let mis = 1.0
+            if pdf > 0.0 { mis = power_heuristic(last_pdf, pdf) }
+            color = add3(color, mul3(hadamard3(throughput, skylight(r.direction)), mis))
+            break
+        }
+        if bounce == 0 { depth = h.distance }
+        let point = add3(r.origin, mul3(r.direction, h.distance))
+        let n = h.normal
+        if dot3(n, r.direction) > 0.0 { n = mul3(n, -1.0) }
+        let m = material_at(h.finish, point, n)
+        let o = add3(point, mul3(n, ray_offset))
+        let view_dir = mul3(r.direction, -1.0)
+        if dot3(m.normal, view_dir) <= 0.00001 { break }
+        let continues = bounce + 1 < vertices
+        let sun_u = bounce_sample(pixel, index, bounce, 0u, 3763359354u)
+        let sun_v = bounce_sample(pixel, index, bounce, 1u, 3297550983u)
+        let light = sample_sun(o, n, view_dir, m, sun_u, sun_v, excluded)
+        if inside_room(o, room) {
+            let window_u = bounce_sample(pixel, index, bounce, 2u, 4020386219u)
+            let window_v = bounce_sample(pixel, index, bounce, 3u, 2531763745u)
+            light = add3(light, sample_window(o, n, view_dir, m, window_u, window_v, room, continues, excluded))
+        }
+        color = add3(color, hadamard3(throughput, light))
+        if !continues { break }
+
+        let bsdf_u = bounce_sample(pixel, index, bounce, 4u, 3086735617u)
+        let bsdf_v = bounce_sample(pixel, index, bounce, 5u, 2218395651u)
+        let lobe = bounce_sample(pixel, index, bounce, 6u, 2889397865u)
+        let d = sample_brdf(m, view_dir, bsdf_u, bsdf_v, lobe)
+        if dot3(n, d) <= 0.0 { break }
+        let bsdf = surface_brdf(m, view_dir, d)
+        if bsdf.pdf < 0.00001 { break }
+        throughput = mul3(hadamard3(throughput, bsdf.value), clamp_unit(dot3(m.normal, d)) / bsdf.pdf)
+        if bounce >= 2 {
+            let survive = minimum(0.94, maximum(0.12, max3(throughput)))
+            if bounce_sample(pixel, index, bounce, 7u, 0u) >= survive { break }
+            throughput = mul3(throughput, 1.0 / survive)
+        }
+        last_pdf = bsdf.pdf
+        r = ray { o, d }
+    }
+    return float4 { color.x, color.y, color.z, depth }
+}
+
+lit viewport_sample_limit = 512
+lit motion_sample_batch = 3
+lit motion_sample_limit = 6
+
+fn viewport_trace_extent(pixels: i32) i32 {
+    return pixels - pixels / 3
+}
+
+fn motion_trace_extent(pixels: i32) i32 {
+    return (pixels + 2) / 3
+}
+
+fn viewport_sample_batch(samples: i32) i32 {
+    if samples < 8 { return 1 }
+    return minimum(4.0, (viewport_sample_limit - samples) as f32) as i32
+}
+
+fn trace_rows_per_dispatch(width: i32, height: i32) i32 {
+    let rows = 900000 / width
+    if rows < 1 { return 1 }
+    if rows > height { return height }
+    return rows
+}
+
+fn render_room() room_bounds {
+    return room_bounds {
+        shader_root_f32(10), shader_root_f32(11), shader_root_f32(12), shader_root_f32(13),
+        shader_root_f32(14), shader_root_f32(22), shader_root_f32(23), shader_root_f32(28) as i32
+    }
+}
+
+fn render_camera() camera {
+    let eye = make_float3(shader_root_f32(19), shader_root_f32(20), shader_root_f32(21))
+    let cam = make_camera(eye, shader_root_f32(5), shader_root_f32(6), shader_root_f32(7))
+    cam.lens_shift = shader_root_f32(27)
+    return cam
+}
+
+fn render_ray(cam: camera, u: f32, v: f32, aspect: f32) ray {
+    return pointer_ray(cam, (2.0 * u - 1.0) * aspect, 1.0 - 2.0 * v)
+}
+
+fn cs_static_depth() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let width = shader_root_f32(2) as i32
+    let height = shader_root_f32(3) as i32
+    if x >= width || y >= height { return }
+    let cam = render_camera()
+    let hidden = 0
+    if shader_root_f32(9) > 0.5 { hidden = camera_cut_mask(cam.eye, render_room()) }
+    let excluded = shader_root_f32(34) as i32
+    let aspect = shader_root_f32(32)
+    let r = render_ray(cam, ((x as f32) + 0.5) / (width as f32), ((y as f32) + 0.5) / (height as f32), aspect)
+    let h = intersect_trace_scene(r, 1000.0, hidden, false, excluded)
+    let depth = 1000.0
+    if h.finish != 0 { depth = h.distance }
+    shader_write_texture(x, y, float4 { depth, 0.0, 0.0, 1.0 })
+}
+
+fn cs_room() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y() + (shader_root_f32(30) as i32)
+    let width = shader_root_f32(2) as i32
+    let height = shader_root_f32(3) as i32
+    if x >= width || y >= height || shader_global_id_y() >= (shader_root_f32(31) as i32) { return }
+    let sample_index = shader_root_f32(4)
+    let room = render_room()
+    let cam = render_camera()
+    let hidden = 0
+    if shader_root_f32(9) > 0.5 { hidden = camera_cut_mask(cam.eye, room) }
+    let batch = shader_root_f32(18) as i32
+    let aspect = shader_root_f32(32)
+    let vertices = shader_root_f32(33) as i32
+    let excluded = shader_root_f32(34) as i32
+    let pixel = y * width + x
+    let offset = pixel * path_accumulation_stride
+    let sum = make_float3(0, 0, 0)
+    for sample in 0 to batch {
+        let key = (pixel as u32) * 17929u
+        let index = (sample_index as u32) + (sample as u32)
+        let sx = (x as f32) + progressive_sample(key, index, 3522764445u, 0u)
+        let sy = (y as f32) + progressive_sample(key, index, 2369905838u, 1u)
+        let primary = render_ray(cam, sx / (width as f32), sy / (height as f32), aspect)
+        let traced = trace_path(primary, key, index, hidden, room, vertices, excluded)
+        let radiance = make_float3(traced.x, traced.y, traced.z)
+        sum = add3(sum, radiance)
+        if sample_index == 0.0 && sample == 0 { shader_buffer_store_f32(2, offset + 3, traced.w) }
+    }
+    // Each tile owns its pixels until the dispatch completes. A new view starts with sample zero,
+    // so a tile overwrites its history before any of that history is shown.
+    if sample_index > 0.5 {
+        let previous = make_float3(shader_buffer_f32(2, offset), shader_buffer_f32(2, offset + 1), shader_buffer_f32(2, offset + 2))
+        sum = add3(sum, mul3(previous, sample_index))
+    }
+    let samples = sample_index + (batch as f32)
+    let average = mul3(sum, 1.0 / samples)
+    shader_buffer_store_f32(2, offset, average.x)
+    shader_buffer_store_f32(2, offset + 1, average.y)
+    shader_buffer_store_f32(2, offset + 2, average.z)
+    shader_write_texture(x, y, float4 { average.x, average.y, average.z, 1.0 })
+}

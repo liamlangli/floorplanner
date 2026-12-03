@@ -1,0 +1,236 @@
+use std
+use simd
+
+// The contour sits above the floor and rugs, below the furniture geometry.
+lit outline_height = 0.040
+lit outline_padding = 0.100
+lit outline_halo = 0.034
+
+fn rounded_rect_distance(p: float2, inner: float2, radius: f32) f32 {
+    let x = abs(p.x) - inner.x
+    let z = abs(p.y) - inner.y
+    let outside_x = maximum(x, 0.0)
+    let outside_z = maximum(z, 0.0)
+    let outside = unit_sqrt(outside_x * outside_x + outside_z * outside_z)
+    return outside + minimum(maximum(x, z), 0.0) - radius
+}
+
+// Measure arc length from the right edge midpoint, proceeding around all four corners.
+fn rounded_rect_along(p: float2, inner: float2, radius: f32) f32 {
+    let x = abs(p.x)
+    let z = abs(p.y)
+    let arc = pi * 0.5 * radius
+    let quarter = inner.x + inner.y + arc
+    let along = inner.y
+    if z <= inner.y {
+        along = z
+    } else if x <= inner.x {
+        along = inner.y + arc + inner.x - x
+    } else {
+        along = inner.y + radius * (atan2((z - inner.y) as f64, (x - inner.x) as f64) as f32)
+    }
+    if p.x < 0.0 {
+        if p.y < 0.0 { return 2.0 * quarter + along }
+        return 2.0 * quarter - along
+    }
+    if p.y < 0.0 { return 4.0 * quarter - along }
+    return along
+}
+
+fn dashed_outline_distance(p: float2, extents: float2, phase: f32) f32 {
+    let radius = minimum(0.18, minimum(extents.x, extents.y) * 0.55)
+    let inner = make_float2(extents.x - radius, extents.y - radius)
+    let across = rounded_rect_distance(p, inner, radius)
+    if abs(across) > 0.10 { return abs(across) }
+
+    let perimeter = 4.0 * (inner.x + inner.y) + 2.0 * pi * radius
+    let count = maximum(8.0, floor((perimeter / 0.34 + 0.5) as f64) as f32)
+    let interval = perimeter / count
+    let along = rounded_rect_along(p, inner, radius)
+    let cycle = abs(fraction(along / interval - phase + 0.5) - 0.5)
+    let past_cap = maximum(0.0, (cycle - 0.25) * interval)
+    return unit_sqrt(across * across + past_cap * past_cap)
+}
+
+struct selected_geometry {
+    item: i32,
+    first: i32,
+    end: i32,
+    lower: float3,
+    upper: float3
+}
+
+fn selection_geometry(item: i32) selected_geometry {
+    let selection = selected_geometry { item, 0, 0, make_float3(100, 100, 100), make_float3(-100, -100, -100) }
+    if !edit_allowed(item) { return selection }
+    for index in 0 to shape_count {
+        let slot = index * shape_stride
+        if shapes[slot + 11] as i32 != item { continue }
+        if selection.end == 0 { selection.first = index }
+        selection.end = index + 1
+        let object = cpu_primitive(slot)
+        let extent = add3(primitive_world_extent(object), make_float3(0.001, 0.001, 0.001))
+        let lower = sub3(object.center, extent)
+        let upper = add3(object.center, extent)
+        let lo = selection.lower
+        let hi = selection.upper
+        selection.lower = make_float3(minimum(lo.x, lower.x), minimum(lo.y, lower.y), minimum(lo.z, lower.z))
+        selection.upper = make_float3(maximum(hi.x, upper.x), maximum(hi.y, upper.y), maximum(hi.z, upper.z))
+    }
+    return selection
+}
+
+fn intersect_selected_only(r: ray, object: selected_geometry, hidden: i32) hit {
+    let miss = hit { 0.0, make_float3(0, 1, 0), 0, 0 }
+    let inverse = inverse_direction(r.direction)
+    let interval = bounds(r.origin, inverse, object.lower, object.upper)
+    if !intersects(interval, 1000.0) { return miss }
+
+    let nearest = hit { interval.far + 0.002, make_float3(0, 1, 0), 0, 0 }
+    for index in object.first to object.end {
+        let slot = index * shape_stride
+        if shader_buffer_f32(0, slot + 11) as i32 != object.item { continue }
+        if !visible_to_ray(shader_buffer_f32(0, slot + 10) as i32, hidden) { continue }
+        nearest = intersect_primitive(r, shader_primitive(slot), nearest)
+    }
+    if nearest.finish == 0 { return miss }
+    return nearest
+}
+
+fn selected_surface(r: ray, object: selected_geometry, hidden: i32, groups_count: i32) hit {
+    let miss = hit { 0.0, make_float3(0, 1, 0), 0, 0 }
+    let nearest = intersect_selected_only(r, object, hidden)
+    if nearest.finish == 0 { return miss }
+
+    let blocker = intersect_scene_groups(r, nearest.distance - 0.001, hidden, true, groups_count)
+    if blocker.finish != 0 { return miss }
+    return nearest
+}
+
+struct outline_proximity {
+    pixels: f32,
+    depth: f32
+}
+
+fn selection_outline_width_px(screen_height: f32) f32 {
+    return maximum(3.5, screen_height * 0.0032)
+}
+
+fn box_point_distance(p: float3, core: float3) f32 {
+    let outside = axis_max(sub3(vabs(p), core), 0.0)
+    return unit_sqrt(dot3(outside, outside))
+}
+
+fn primitive_outline_proximity(world: ray, object: primitive, spread: f32, screen_height: f32, max_pixels: f32) outline_proximity {
+    let miss = outline_proximity { 1000.0, 1000.0 }
+    let origin = rotate_y(sub3(world.origin, object.center), object.cosine, -object.sine)
+    let direction = rotate_y(world.direction, object.cosine, -object.sine)
+    let center_t = maximum(0.2, dot3(sub3(object.center, world.origin), world.direction))
+    let pixel_world = maximum(0.0005, 2.0 * spread * center_t / screen_height)
+    let pad = (max_pixels + 1.5) * pixel_world
+    let padded = add3(object.extent, make_float3(pad, pad, pad))
+    let interval = bounds(origin, inverse_direction(direction), mul3(padded, -1.0), padded)
+    if !intersects(interval, 1000.0) { return miss }
+
+    let t_near = maximum(0.00015, interval.near)
+    let t_far = maximum(t_near, interval.far)
+    if object.bevel < 0.0 {
+        let inv_half = make_float3(1.0 / object.extent.x, 1.0 / object.extent.y, 1.0 / object.extent.z)
+        let o_s = hadamard3(origin, inv_half)
+        let d_s = hadamard3(direction, inv_half)
+        let t = between(-dot3(o_s, d_s) / maximum(dot3(d_s, d_s), 0.000001), t_near, t_far)
+        let q = add3(o_s, mul3(d_s, t))
+        let len_q = unit_sqrt(dot3(q, q))
+        let world_dist = 0.0
+        if len_q > 1.0 {
+            let surf = hadamard3(mul3(q, 1.0 / len_q), object.extent)
+            let p = add3(origin, mul3(direction, t))
+            let delta = sub3(p, surf)
+            world_dist = unit_sqrt(dot3(delta, delta))
+        }
+        let px_at_t = maximum(0.0005, 2.0 * spread * t / screen_height)
+        return outline_proximity { world_dist / px_at_t, t }
+    }
+
+    let core = sub3(object.extent, make_float3(object.bevel, object.bevel, object.bevel))
+    let lo = t_near
+    let hi = t_far
+    let inv_phi = 0.61803399
+    let inv_phi2 = 0.38196601
+    let span = hi - lo
+    let t1 = lo + inv_phi2 * span
+    let t2 = lo + inv_phi * span
+    let f1 = box_point_distance(add3(origin, mul3(direction, t1)), core)
+    let f2 = box_point_distance(add3(origin, mul3(direction, t2)), core)
+    for step in 0 to 12 {
+        if f1 < f2 {
+            hi = t2
+            t2 = t1
+            f2 = f1
+            span = hi - lo
+            t1 = lo + inv_phi2 * span
+            f1 = box_point_distance(add3(origin, mul3(direction, t1)), core)
+        } else {
+            lo = t1
+            t1 = t2
+            f1 = f2
+            span = hi - lo
+            t2 = lo + inv_phi * span
+            f2 = box_point_distance(add3(origin, mul3(direction, t2)), core)
+        }
+    }
+    let t = 0.5 * (lo + hi)
+    let dist = maximum(0.0, minimum(f1, f2) - object.bevel)
+    let px_at_t = maximum(0.0005, 2.0 * spread * t / screen_height)
+    return outline_proximity { dist / px_at_t, t }
+}
+
+fn selected_outline_proximity(r: ray, object: selected_geometry, hidden: i32, cam: camera, screen_height: f32, max_pixels: f32) outline_proximity {
+    let best = outline_proximity { 1000.0, 1000.0 }
+    let center_obj = mul3(add3(object.lower, object.upper), 0.5)
+    let half_ext = mul3(sub3(object.upper, object.lower), 0.5)
+    let half_diag = unit_sqrt(dot3(half_ext, half_ext))
+    let max_t = maximum(0.2, dot3(sub3(center_obj, r.origin), r.direction) + half_diag)
+    let pad = (max_pixels + 2.0) * (2.0 * cam.spread * max_t / screen_height)
+    let pad3 = make_float3(pad, pad, pad)
+    let interval = bounds(r.origin, inverse_direction(r.direction), sub3(object.lower, pad3), add3(object.upper, pad3))
+    if !intersects(interval, 1000.0) { return best }
+
+    for index in object.first to object.end {
+        let slot = index * shape_stride
+        if shader_buffer_f32(0, slot + 11) as i32 != object.item { continue }
+        if !visible_to_ray(shader_buffer_f32(0, slot + 10) as i32, hidden) { continue }
+        let prox = primitive_outline_proximity(r, shader_primitive(slot), cam.spread, screen_height, max_pixels)
+        if prox.pixels < best.pixels || (prox.pixels == best.pixels && prox.depth < best.depth) {
+            best = prox
+        }
+    }
+    return best
+}
+
+lit selection_stripe_spacing = 0.39
+
+fn selection_stripe_offset(seconds: f64) f32 {
+    let cycles = seconds / 7.2
+    return (cycles - floor(cycles)) as f32
+}
+
+fn selection_stripe_axis() float3 {
+    return normalize3(make_float3(1.0, 0.90, 0.72))
+}
+
+fn selection_stripe_phase(point: float3) f32 {
+    return dot3(point, selection_stripe_axis()) / selection_stripe_spacing
+}
+
+fn white_stripe_integral(phase: f32) f32 {
+    let period = floor(phase as f64) as f32
+    return 0.5 * period + maximum(0.0, phase - period - 0.5)
+}
+
+fn selection_stripe_shade(phase: f32, filter_width: f32) f32 {
+    let width = maximum(filter_width, 0.0001)
+    let start = white_stripe_integral(phase - 0.5 * width)
+    let end = white_stripe_integral(phase + 0.5 * width)
+    return clamp_unit((end - start) / width)
+}

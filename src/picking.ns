@@ -1,0 +1,151 @@
+use std
+use simd
+
+struct selection {
+    item: i32,
+    point: float3
+}
+
+fn current_room() room_bounds {
+    return room_bounds { room_left, room_right, room_back, room_front, window_center, room_height, window_sill, window_wall }
+}
+
+fn hit_point(r: ray, distance: f32) float3 {
+    return add3(r.origin, mul3(r.direction, distance))
+}
+
+fn plane_distance(r: ray, point: float3, normal: float3) f32 {
+    let alignment = dot3(r.direction, normal)
+    if abs(alignment) < 0.0001 { return -1.0 }
+    return dot3(sub3(point, r.origin), normal) / alignment
+}
+
+fn cpu_primitive(slot: i32) primitive {
+    let position = make_float3(shapes[slot], shapes[slot + 1], shapes[slot + 2])
+    let extent = make_float3(shapes[slot + 3], shapes[slot + 4], shapes[slot + 5])
+    return primitive { position, extent, shapes[slot + 6], shapes[slot + 7], shapes[slot + 8], shapes[slot + 9] as i32 }
+}
+
+fn cpu_shape_hit(r: ray, slot: i32, hidden: i32, best: hit) hit {
+    if !visible_to_ray(shapes[slot + 10] as i32, hidden) { return best }
+    return intersect_primitive(r, cpu_primitive(slot), best)
+}
+
+fn opening_distance(r: ray, hidden: i32, limit: f32) f32 {
+    if !visible_to_ray(window_wall, hidden) { return limit }
+    let wall = room_wall(window_wall)
+    let t = plane_distance(r, wall_point(wall, window_center, window_sill, -wall_depth * 0.5), wall.inward)
+    if t <= 0.0 || t >= limit { return limit }
+    let p = hit_point(r, t)
+    if abs(dot3(p, wall.tangent) - window_center) < window_half_span && p.y > window_sill && p.y < window_sill + window_height { return t }
+    return limit
+}
+
+fn pick_scene(r: ray, is_cutaway: bool) selection {
+    let hidden = 0
+    if is_cutaway { hidden = camera_cut_mask(r.origin, current_room()) }
+    let best = hit { 1000.0, make_float3(0, 1, 0), 0, 0 }
+    let item = 0
+    for index in 0 to shape_count {
+        let slot = index * shape_stride
+        let h = cpu_shape_hit(r, slot, hidden, best)
+        if h.distance < best.distance {
+            best = h
+            item = shapes[slot + 11] as i32
+        }
+    }
+    let through_window = opening_distance(r, hidden, best.distance)
+    if through_window < best.distance { return selection { window_item, hit_point(r, through_window) } }
+
+    let p = hit_point(r, best.distance)
+    if item == floor_cut {
+        // The section edge gives a hidden wall a pick target without adding a surface to the light transport.
+        let margin = 0.15
+        if !visible_to_ray(left_wall, hidden) && abs(p.x - room_left) < margin { return selection { left_wall, p } }
+        if !visible_to_ray(right_wall, hidden) && abs(p.x - room_right) < margin { return selection { right_wall, p } }
+        if !visible_to_ray(back_wall, hidden) && abs(p.z - room_back) < margin { return selection { back_wall, p } }
+        if !visible_to_ray(front_wall, hidden) && abs(p.z - room_front) < margin { return selection { front_wall, p } }
+        item = 0
+    }
+    return selection { item, p }
+}
+
+// A drag may only grab the existing selection. Other shapes are occluders here.
+fn drag_selected_hit(r: ray, item: i32, is_cutaway: bool) selection {
+    let miss = selection { 0, make_float3(0, 0, 0) }
+    if !edit_allowed(item) { return miss }
+    let hidden = 0
+    if is_cutaway { hidden = camera_cut_mask(r.origin, current_room()) }
+
+    let best = hit { 1000.0, make_float3(0, 1, 0), 0, 0 }
+    for index in 0 to shape_count {
+        let slot = index * shape_stride
+        if shapes[slot + 11] as i32 == item { best = cpu_shape_hit(r, slot, hidden, best) }
+    }
+    let distance = best.distance
+    if item == window_item { distance = opening_distance(r, hidden, distance) }
+    if distance >= 1000.0 { return miss }
+    let nearer = distance - 0.001
+    if item != window_item && opening_distance(r, hidden, nearer) < nearer { return miss }
+    let limit = hit { nearer, best.normal, 0, 0 }
+    for index in 0 to shape_count {
+        let slot = index * shape_stride
+        if shapes[slot + 11] as i32 == item { continue }
+        if cpu_shape_hit(r, slot, hidden, limit).distance < nearer { return miss }
+    }
+    return selection { item, hit_point(r, distance) }
+}
+
+fn model_position(item: i32) float3 {
+    if item == window_item { return wall_point(room_wall(window_wall), window_center, window_sill, 0.0) }
+    if item == art_item { return wall_point(room_wall(art_wall), art_center, art_y, 0.0) }
+    return make_float3(item_x[item], 0, item_z[item])
+}
+
+fn drag_delta(cam: camera, start: ray, current: ray, anchor: float3, screen: float2) float3 {
+    let normal = make_float3(0, 1, 0)
+    let a = plane_distance(start, anchor, normal)
+    let b = plane_distance(current, anchor, normal)
+    if a > 0.0 && b > 0.0 { return sub3(hit_point(current, b), hit_point(start, a)) }
+    let depth = maximum(0.3, dot3(sub3(anchor, cam.eye), cam.forward)) * cam.spread
+    let movement = mul3(add3(mul3(cam.right, screen.x), mul3(cam.up, screen.y)), depth)
+    return sub3(movement, mul3(normal, dot3(movement, normal)))
+}
+
+fn apply_drag(item: i32, requested: float3) bool {
+    let horizontal = move_plan_item(item, requested.x, requested.z)
+    if item == art_item || item == window_item {
+        let vertical = move_plan_height(item, requested.y)
+        return horizontal || vertical
+    }
+    return horizontal
+}
+
+fn pick_mount_wall(r: ray, is_cutaway: bool) selection {
+    let hidden = 0
+    if is_cutaway { hidden = camera_cut_mask(r.origin, current_room()) }
+    let found = selection { 0, make_float3(0, 0, 0) }
+    let nearest = 1000.0
+    for face in front_wall to left_wall + 1 {
+        if !is_room_wall(face) || !visible_to_ray(face, hidden) { continue }
+        let wall = room_wall(face)
+        let distance = plane_distance(r, wall.origin, wall.inward)
+        if distance <= 0.0 || distance >= nearest { continue }
+        let p = hit_point(r, distance)
+        let u = dot3(p, wall.tangent)
+        if u < wall.low - 0.001 || u > wall.high + 0.001 || p.y < 0.0 || p.y > room_height { continue }
+        nearest = distance
+        found = selection { face, p }
+    }
+    return found
+}
+
+fn drag_mount(item: i32, original_wall: i32, original: float3, grab: float3, pointer: ray, is_cutaway: bool) bool {
+    let target = pick_mount_wall(pointer, is_cutaway)
+    if target.item == 0 { return false }
+    let source = room_wall(original_wall)
+    let destination = room_wall(target.item)
+    let horizontal_offset = dot3(sub3(original, grab), source.tangent) * source.winding * destination.winding
+    let u = dot3(target.point, destination.tangent) + horizontal_offset
+    return move_wall_mount(item, target.item, u, target.point.y + original.y - grab.y)
+}

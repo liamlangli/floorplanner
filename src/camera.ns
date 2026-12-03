@@ -1,0 +1,31 @@
+use std
+use simd
+
+struct camera {
+    eye: float3,
+    forward: float3,
+    right: float3,
+    up: float3,
+    spread: f32,
+    lens_shift: f32
+}
+
+fn make_camera(eye: float3, heading: f32, tilt: f32, spread: f32) camera {
+    let cosine = cos(tilt as f64) as f32
+    let sine = sin(heading as f64) as f32
+    let heading_cosine = cos(heading as f64) as f32
+    let forward = make_float3(sine * cosine, sin(tilt as f64) as f32, -heading_cosine * cosine)
+    let right = make_float3(heading_cosine, 0.0, sine)
+    return camera { eye, forward, right, cross3(right, forward), spread, 0.0 }
+}
+
+fn pointer_ray(cam: camera, sx: f32, sy: f32) ray {
+    let offset = add3(mul3(cam.right, sx - cam.lens_shift), mul3(cam.up, sy))
+    return ray { cam.eye, normalize3(add3(cam.forward, mul3(offset, cam.spread))) }
+}
+
+fn orbit_pan_offset(cam: camera, radius: f32, viewport_height: f32, dx: f32, dy: f32) float3 {
+    let units_per_point = 2.0 * radius * cam.spread / viewport_height
+    let ground_forward = make_float3(cam.right.z, 0.0, -cam.right.x)
+    return mul3(add3(mul3(cam.right, -dx), mul3(ground_forward, dy)), units_per_point)
+}

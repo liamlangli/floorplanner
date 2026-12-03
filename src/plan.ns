@@ -1,0 +1,162 @@
+use std
+use simd
+
+lit front_wall = 1
+lit right_wall = 2
+lit ceiling_cut = 3
+lit back_wall = 4
+lit left_wall = 5
+lit floor_cut = 6
+lit window_item = 7
+lit sofa_item = 8
+lit table_item = 9
+lit chair_item = 10
+lit console_item = 11
+lit plant_item = 12
+lit rug_item = 13
+lit art_item = 14
+lit item_total = 15
+lit default_room_height = 2.85
+lit window_height = 1.63
+lit wall_depth = 0.15
+lit window_half_span = 1.235
+lit window_margin = 0.20
+lit art_width = 1.37
+lit art_height = 0.83
+
+lit room_left = -3.0
+lit room_right = 3.0
+lit room_back = -2.35
+lit room_front = 2.35
+let window_center = -0.185
+let window_wall = left_wall
+let art_wall = back_wall
+lit room_height = default_room_height
+let window_sill = 0.83
+let art_center = 0.22
+let art_y = 1.86
+
+// Furniture bounds are centered at the same anchors used by the render geometry.
+let home_x = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.20, 0.35, -1.99, 2.22, -2.32, 0.33]
+let home_z = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.64, -0.08, 0.63, -1.93, -1.65, -0.02]
+let footprint_x = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.72, 1.54, 0.93, 1.07, 0.76, 3.05]
+let footprint_z = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.07, 0.89, 0.84, 0.67, 0.78, 2.40]
+let item_x = [f32](item_total)
+let item_z = [f32](item_total)
+let item_yaw = [f32](item_total)
+
+fn init_plan() {
+    window_center = -0.185
+    window_wall = left_wall
+    art_wall = back_wall
+    window_sill = 0.83
+    art_center = 0.22
+    art_y = 1.86
+    for item in sofa_item to art_item {
+        item_x[item] = home_x[item]
+        item_z[item] = home_z[item]
+        item_yaw[item] = 0.0
+    }
+}
+
+fn between(value: f32, low: f32, high: f32) f32 {
+    return maximum(low, minimum(high, value))
+}
+
+fn snap_plan(value: f32) f32 {
+    return (floor((value * 20.0 + 0.5) as f64) as f32) / 20.0
+}
+
+fn mounted_on_wall(item: i32) bool {
+    return item == window_item || item == art_item
+}
+
+fn mounting_wall(item: i32) i32 {
+    if item == window_item { return window_wall }
+    return art_wall
+}
+
+fn mount_coordinate(item: i32) f32 {
+    if item == window_item { return window_center }
+    return art_center
+}
+
+fn constrain_window(u: f32) f32 {
+    let wall = room_wall(window_wall)
+    let margin = window_half_span + window_margin
+    return between(u, wall.low + margin, wall.high - margin)
+}
+
+fn place_furniture(item: i32, x: f32, z: f32) bool {
+    let c = abs(cos(item_yaw[item] as f64) as f32)
+    let s = abs(sin(item_yaw[item] as f64) as f32)
+    let hx = (footprint_x[item] * c + footprint_z[item] * s) * 0.5 + 0.025
+    let hz = (footprint_x[item] * s + footprint_z[item] * c) * 0.5 + 0.025
+    let new_x = between(x, room_left + hx, room_right - hx)
+    let new_z = between(z, room_back + hz, room_front - hz)
+    let moved = new_x != item_x[item] || new_z != item_z[item]
+    item_x[item] = new_x
+    item_z[item] = new_z
+    return moved
+}
+
+fn move_plan_item(item: i32, x: f32, z: f32) bool {
+    if item >= sofa_item && item < art_item {
+        return place_furniture(item, snap_plan(x), snap_plan(z))
+    }
+    if item == art_item {
+        let previous = art_center
+        let wall = room_wall(art_wall)
+        let coordinate = dot3(make_float3(x, 0, z), wall.tangent)
+        art_center = between(snap_plan(coordinate), wall.low + 0.72, wall.high - 0.72)
+        return art_center != previous
+    }
+    if item == window_item {
+        let previous = window_center
+        let coordinate = dot3(make_float3(x, 0, z), room_wall(window_wall).tangent)
+        window_center = constrain_window(snap_plan(coordinate))
+        return window_center != previous
+    }
+
+    return false
+}
+
+fn edit_allowed(item: i32) bool {
+    return item >= window_item && item < item_total
+}
+
+fn rotate_piece(item: i32, angle: f32) bool {
+    if item < sofa_item || item >= art_item { return false }
+    let step = 3.14159265 / 12.0
+    let snapped = (floor((angle / step + 0.5) as f64) as f32) * step
+    let wrapped = fraction(snapped / (2.0 * 3.14159265)) * (2.0 * 3.14159265)
+    if abs(wrapped - item_yaw[item]) < 0.0001 { return false }
+    item_yaw[item] = wrapped
+    place_furniture(item, item_x[item], item_z[item])
+    return true
+}
+
+fn move_plan_height(item: i32, y: f32) bool {
+    if item == window_item {
+        let previous = window_sill
+        window_sill = between(snap_plan(y), 0.35, room_height - window_height - 0.15)
+        return previous != window_sill
+    }
+    if item == art_item {
+        let previous = art_y
+        art_y = between(snap_plan(y), 0.45, room_height - 0.45)
+        return previous != art_y
+    }
+    return false
+}
+
+fn move_wall_mount(item: i32, face: i32, u: f32, y: f32) bool {
+    if !mounted_on_wall(item) || !is_room_wall(face) { return false }
+    let changed_wall = mounting_wall(item) != face
+    if item == window_item { window_wall = face } else { art_wall = face }
+    let wall = room_wall(face)
+    let point = wall_point(wall, u, y, 0)
+    let moved = move_plan_item(item, point.x, point.z)
+    let raised = move_plan_height(item, y)
+    return changed_wall || moved || raised
+}

@@ -1,0 +1,127 @@
+use std
+use simd
+use shader
+
+struct material {
+    albedo: float3,
+    roughness: f32,
+    metallic: f32,
+    normal: float3
+}
+
+fn noise2(x: f32, y: f32) f32 {
+    let ix = floor(x as f64) as f32
+    let iy = floor(y as f64) as f32
+    let u = smooth_unit(x - ix)
+    let v = smooth_unit(y - iy)
+    let a = sin((ix * 127.1 + iy * 311.7) as f64) as f32
+    let b = sin(((ix + 1.0) * 127.1 + iy * 311.7) as f64) as f32
+    let c = sin((ix * 127.1 + (iy + 1.0) * 311.7) as f64) as f32
+    let d = sin(((ix + 1.0) * 127.1 + (iy + 1.0) * 311.7) as f64) as f32
+    return blend(blend(fraction(a * 43758.54), fraction(b * 43758.54), u), blend(fraction(c * 43758.54), fraction(d * 43758.54), u), v)
+}
+
+fn wood_grain(x: f32, z: f32) f32 {
+    let warp = noise2(x * 3.1, z * 0.92)
+    let coarse = noise2(x * 31.0 + warp * 2.5, z * 1.8)
+    let fine = noise2(x * 76.0 + warp * 3.0, z * 4.0)
+    let pores = noise2(x * 136.0, z * 10.0)
+    return 0.49 * coarse + 0.33 * fine + 0.18 * pores
+}
+
+fn material_at_surface(finish: i32, p: float3, n: float3, rug_x: f32, rug_z: f32, rug_cos: f32, rug_sin: f32, art_face: i32, art_u: f32, art_v: f32) material {
+    let color = make_float3(0.70, 0.66, 0.58)
+    let roughness = 0.84
+    let metal = 0.0
+    let normal = n
+    if finish == oak && n.y > 0.5 {
+        let row = floor((p.x / 0.23) as f64) as f32
+        let x = fraction(p.x / 0.23)
+        let offset = noise2(row * 2.0, 0.0) * 2.2
+        let length = (p.z + offset) / 1.64
+        let z = fraction(length)
+        let board = floor(length as f64) as f32
+        let variation = noise2(row, board)
+        let grain = wood_grain(p.x + variation, p.z)
+        let edge = minimum(x, 1.0 - x)
+        let end = minimum(z, 1.0 - z)
+        let seam = smooth_unit(minimum(edge / 0.019, end / 0.0048))
+        let value = (0.51 + variation * 0.49 + grain * 0.32) * blend(0.42, 1.0, seam)
+        color = mul3(make_float3(0.51, 0.305, 0.148), value)
+        roughness = blend(0.30, 0.51, grain)
+        let dx = wood_grain(p.x + variation + 0.003, p.z) - grain
+        normal = normalize3(add3(n, make_float3(dx * 0.19 + (0.5 - x) * (1.0 - seam) * 0.34, 0, 0)))
+    } else if finish == oak || finish == walnut {
+        let grain = wood_grain(p.y + p.x * 0.45, p.z * 0.14 + p.x)
+        color = mul3(make_float3(0.225, 0.102, 0.040), 0.66 + grain * 0.7)
+        roughness = 0.34 + grain * 0.22
+    } else if finish == plaster {
+        color = mul3(make_float3(0.73, 0.686, 0.593), 0.94 + 0.10 * noise2(p.y * 11.0, (p.x + p.z) * 12.0))
+    } else if finish == shell {
+        color = make_float3(0.48, 0.465, 0.425)
+    } else if finish == frame_white {
+        color = make_float3(0.84, 0.81, 0.72)
+        roughness = 0.37
+    } else if finish == linen || finish == olive || finish == terracotta || finish == rug {
+        color = make_float3(0.68, 0.55, 0.397)
+        if finish == olive { color = make_float3(0.19, 0.243, 0.102) }
+        if finish == terracotta { color = make_float3(0.51, 0.144, 0.076) }
+        if finish == rug { color = make_float3(0.615, 0.519, 0.379) }
+        let u = p.x + p.y * n.z
+        let v = p.z + p.y * n.x
+        let fibers = noise2(u * 157.0, v * 173.0)
+        let woven = (cos((u * 470.0) as f64) as f32) * (cos((v * 510.0) as f64) as f32)
+        color = mul3(color, 0.91 + 0.15 * fibers + 0.025 * woven)
+        roughness = 0.82 + 0.12 * fibers
+        if finish == rug {
+            let rug_point = make_float3(p.x - rug_x, 0, p.z - rug_z)
+            let local = rotate_y(rug_point, rug_cos, -rug_sin)
+            let x = abs(local.x)
+            let z = abs(local.z)
+            let edge = minimum(1.525 - x, 1.20 - z)
+            if (edge > 0.05 && edge < 0.073) || (edge > 0.091 && edge < 0.106) {
+                color = mul3(color, 0.57)
+            }
+        }
+    } else if finish == travertine {
+        let cloud = noise2(p.x * 7.0, p.z * 9.0 + p.y * 17.0)
+        let band = noise2(p.x * 2.0, p.z * 35.0 + cloud * 5.0)
+        color = mul3(make_float3(0.73, 0.635, 0.48), 0.76 + 0.22 * cloud + 0.16 * band)
+        roughness = 0.47
+    } else if finish == black_metal {
+        color = make_float3(0.11, 0.087, 0.066)
+        roughness = 0.34
+        metal = 0.74
+    } else if finish == book_green {
+        color = make_float3(0.057, 0.146, 0.109)
+        roughness = 0.64
+    } else if finish == paper {
+        color = make_float3(0.75, 0.64, 0.48)
+    } else if finish == ceramic {
+        color = make_float3(0.35, 0.16, 0.086)
+        roughness = 0.27
+    } else if finish == leaf {
+        color = mul3(make_float3(0.10, 0.25, 0.044), 0.75 + noise2(p.x * 12.0, p.z * 15.0) * 0.5)
+        roughness = 0.43
+    } else if finish == dirt {
+        color = make_float3(0.095, 0.056, 0.033)
+    } else if finish == ground {
+        color = make_float3(0.118, 0.134, 0.123)
+    } else if finish == canvas {
+        color = make_float3(0.76, 0.61, 0.423)
+        let wall = room_wall(art_face)
+        let u = (dot3(p, wall.tangent) - art_u + 0.65) / 1.30
+        let v = (p.y - art_v + 0.38) / 0.76
+        let ridge = 0.26 + 0.22 * u + 0.07 * noise2(u * 8.0, v * 2.0)
+        if v < ridge { color = make_float3(0.174, 0.236, 0.164) }
+        let px = u - 0.66
+        let py = (v - 0.64) * 0.60
+        if px * px + py * py < 0.009 { color = make_float3(0.60, 0.215, 0.108) }
+        color = mul3(color, 0.92 + 0.16 * noise2(u * 88.0, v * 61.0))
+    }
+    return material { color, roughness, metal, normal }
+}
+
+fn material_at(finish: i32, p: float3, n: float3) material {
+    return material_at_surface(finish, p, n, shader_root_f32(15), shader_root_f32(16), shader_root_f32(25), shader_root_f32(26), shader_root_f32(29) as i32, shader_root_f32(17), shader_root_f32(24))
+}

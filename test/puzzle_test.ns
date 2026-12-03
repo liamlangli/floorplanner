@@ -1,0 +1,184 @@
+use std
+use simd
+
+fn verify_primitive_collisions() {
+    let box = primitive { make_float3(0, 0, 0), make_float3(0.5, 0.5, 0.5), 0.1, 1, 0, linen }
+    let other = box
+    other.center.x = 1.0
+    assert !primitives_overlap(box, other)
+    other.center.x = 0.98
+    assert primitives_overlap(box, other)
+    other.center = make_float3(0, 1.1, 0)
+    assert !primitives_overlap(box, other)
+    other.center = make_float3(0.95, 0, 0.95)
+    assert !primitives_overlap(box, other)
+    let sphere = primitive { make_float3(0, 0, 0), make_float3(0.5, 0.5, 0.5), -1, 1, 0, ceramic }
+    let second_sphere = sphere
+    second_sphere.center = make_float3(0.8, 0, 0.8)
+    assert !primitives_overlap(sphere, second_sphere)
+    second_sphere.center = make_float3(0.65, 0, 0.65)
+    assert primitives_overlap(sphere, second_sphere)
+
+    init_plan()
+    assert move_wall_mount(art_item, window_wall, window_center, window_sill + 0.02)
+    build_room()
+    let wall_pair = face_bit(window_item) | face_bit(art_item)
+    assert (conflicts.mask & wall_pair) == wall_pair
+    assert move_wall_mount(art_item, back_wall, 0.22, 1.86)
+    build_room()
+    assert (conflicts.mask & wall_pair) == 0
+}
+
+fn main() {
+    verify_primitive_collisions()
+    assert viewport_trace_extent(1) == 1
+    assert viewport_trace_extent(1360) == 907
+    assert viewport_trace_extent(1710) == 1140
+    assert motion_trace_extent(1) == 1
+    assert motion_trace_extent(2720) == 907 && motion_trace_extent(1710) == 570
+    assert viewport_sample_batch(1) == 1
+    assert viewport_sample_batch(7) == 1
+    assert viewport_sample_batch(8) == 4
+    assert viewport_sample_batch(viewport_sample_limit - 2) == 2
+    assert trace_rows_per_dispatch(2720, 1710) < 1710
+    assert trace_rows_per_dispatch(320, 240) == 240
+    let cam = make_camera(make_float3(4.0, 5.0, 8.0), -0.65, -0.41, 0.40)
+    let pan = orbit_pan_offset(cam, 10.0, 800.0, 50.0, 20.0)
+    let horizontal_forward = make_float3(sin(-0.65) as f32, 0.0, -cos(-0.65) as f32)
+    assert pan.y == 0.0
+    assert abs(dot3(cam.right, pan) + 0.50) < 0.0001
+    assert abs(dot3(horizontal_forward, pan) - 0.20) < 0.0001
+    let below = make_camera(cam.eye, -0.65, 1.20, cam.spread)
+    let pan_below = orbit_pan_offset(below, 10.0, 800.0, 50.0, 20.0)
+    let difference = sub3(pan, pan_below)
+    assert dot3(difference, difference) < 0.000001
+    reset_puzzle(0)
+    build_room()
+    let layout = editor_layout(1360.0, 855.0)
+    assert layout.preview.x == 0.0 && layout.preview.y == 0.0
+    assert layout.preview.w == 1360.0 && layout.preview.h == 855.0
+    assert !over_hud(layout, 600.0, 440.0)
+    let brief_x = layout.brief.x + 20.0
+    let brief_y = layout.brief.y + 20.0
+    assert over_hud(layout, brief_x, brief_y)
+    show_brief = false
+    let collapsed = editor_layout(1360.0, 855.0)
+    assert !over_hud(collapsed, brief_x, brief_y)
+    assert collapsed.preview.w == layout.preview.w
+    show_brief = true
+    assert requests_met(0) == 0
+    let origin = make_float2(30.0, 40.0)
+    assert within_click_radius(origin, make_float2(30.0, 40.0))
+    assert within_click_radius(origin, make_float2(33.0, 44.0))
+    assert !within_click_radius(origin, make_float2(34.0, 44.0))
+    assert !within_click_radius(origin, make_float2(30.0, 46.0))
+    let stripe_axis = selection_stripe_axis()
+    let black_phase = selection_stripe_phase(mul3(stripe_axis, selection_stripe_spacing * 0.25))
+    let white_phase = selection_stripe_phase(mul3(stripe_axis, selection_stripe_spacing * 0.75))
+    assert selection_stripe_shade(black_phase, 0.05) < 0.001
+    assert selection_stripe_shade(white_phase, 0.05) > 0.999
+    assert abs(selection_stripe_shade(0.50, 0.20) - 0.5) < 0.001
+    assert abs(selection_stripe_shade(-0.43, 1.0) - 0.5) < 0.001
+    let half_cycle = selection_stripe_offset(3.6)
+    let full_cycle = selection_stripe_offset(7.2)
+    assert abs(half_cycle - 0.5) < 0.001 && abs(full_cycle) < 0.001
+    assert selection_stripe_shade(white_phase - half_cycle, 0.05) < 0.001
+    assert selection_stripe_shade(white_phase - full_cycle, 0.05) > 0.999
+    let edge = make_float2(0.90, 0.0)
+    let extents = make_float2(0.90, 0.55)
+    let start = dashed_outline_distance(edge, extents, 0.0)
+    assert start < 0.001
+    assert dashed_outline_distance(edge, extents, 0.50) > 0.07
+    assert abs(dashed_outline_distance(edge, extents, 1.00) - start) < 0.001
+    assert detachable_item(sofa_item) && detachable_item(rug_item) && detachable_item(art_item)
+    assert !detachable_item(window_item) && !detachable_item(front_wall) && !detachable_item(0)
+    assert selection_outline_width_px(1000.0) >= 3.5
+    let outline_box = primitive { make_float3(0, 0, -5), make_float3(0.5, 0.5, 0.5), 0.1, 1.0, 0.0, linen }
+    let outline_sphere = primitive { make_float3(0, 0, -5), make_float3(0.5, 0.5, 0.5), -1.0, 1.0, 0.0, ceramic }
+    assert primitive_outline_proximity(ray { make_float3(0, 0, 0), make_float3(0, 0, -1) }, outline_box, 0.5, 1000.0, 5.0).pixels < 0.05
+    assert abs(primitive_outline_proximity(ray { make_float3(0.515, 0, 0), make_float3(0, 0, -1) }, outline_box, 0.5, 1000.0, 5.0).pixels - 3.0) < 0.35
+    assert primitive_outline_proximity(ray { make_float3(2.0, 0, 0), make_float3(0, 0, -1) }, outline_box, 0.5, 1000.0, 5.0).pixels > 100.0
+    assert primitive_outline_proximity(ray { make_float3(0, 0, 0), make_float3(0, 0, -1) }, outline_sphere, 0.5, 1000.0, 5.0).pixels < 0.05
+    assert abs(primitive_outline_proximity(ray { make_float3(0.515, 0, 0), make_float3(0, 0, -1) }, outline_sphere, 0.5, 1000.0, 5.0).pixels - 3.0) < 0.35
+    assert primitive_outline_proximity(ray { make_float3(2.0, 0, 0), make_float3(0, 0, -1) }, outline_sphere, 0.5, 1000.0, 5.0).pixels > 100.0
+    register_solution()
+    assert !complete_levels[0] && furthest_level == 0
+    assert apply_drag(table_item, make_float3(-0.20, 0, 0.50))
+    assert request_met(table_on_rug)
+    assert !request_met(chair_by_table)
+    assert apply_drag(chair_item, make_float3(-1.50, 0, 0.64))
+    assert requests_met(0) == 2
+    place_furniture(sofa_item, item_x[table_item], item_z[table_item])
+    build_room()
+    assert (conflicts.mask & (face_bit(sofa_item) | face_bit(table_item))) == (face_bit(sofa_item) | face_bit(table_item))
+    assert (conflicts.mask & face_bit(rug_item)) == 0
+    register_solution()
+    assert !complete_levels[0] && furthest_level == 0
+    place_furniture(sofa_item, home_x[sofa_item], home_z[sofa_item])
+    build_room()
+    assert conflicts.mask == 0 && request_met(table_on_rug)
+    register_solution()
+    assert complete_levels[0] && furthest_level == 1
+    reset_puzzle(0)
+    build_room()
+    assert requests_met(0) == 0 && furthest_level == 1
+
+    reset_puzzle(1)
+    build_room()
+    assert requests_met(1) < level_requests(1).size
+    place_furniture(sofa_item, 0.15, -1.70)
+    place_furniture(console_item, 1.45, 0.85)
+    place_furniture(chair_item, -1.74, -0.60)
+    assert !request_met(chair_faces_window)
+    assert rotate_piece(chair_item, pi)
+    build_room()
+    assert conflicts.mask == 0
+    assert requests_met(1) == level_requests(1).size
+    register_solution()
+    assert complete_levels[1] && furthest_level == 2
+
+    reset_puzzle(2)
+    build_room()
+    assert requests_met(2) < level_requests(2).size
+    place_furniture(table_item, 0.03, -0.19)
+    place_furniture(plant_item, -2.40, -0.10)
+    place_furniture(chair_item, -1.84, 0.70)
+    move_plan_item(window_item, room_left, 0.70)
+    build_room()
+    assert conflicts.mask == 0
+    assert requests_met(2) == level_requests(2).size
+    register_solution()
+    assert complete_levels[2] && furthest_level == 3
+
+    reset_puzzle(3)
+    build_room()
+    assert requests_met(3) < level_requests(3).size
+    place_furniture(sofa_item, 0.10, -1.72)
+    place_furniture(console_item, 1.40, -0.62)
+    place_furniture(chair_item, -1.90, 0.85)
+    rotate_piece(chair_item, pi)
+    place_furniture(rug_item, 0.21, 0.35)
+    place_furniture(table_item, 0.10, 0.35)
+    move_plan_item(window_item, room_left, 0.85)
+    move_plan_item(art_item, 0.10, room_back)
+    build_room()
+    assert conflicts.mask == 0
+    assert requests_met(3) == level_requests(3).size
+    register_solution()
+    assert complete_levels[3] && furthest_level == 3
+    assert !edit_allowed(front_wall) && !edit_allowed(ceiling_cut)
+    assert edit_allowed(window_item) && edit_allowed(art_item)
+    let chinese_requests = level_requests(level_index)
+    assert level_title(level_index) == "三人同住"
+    chinese_ui = false
+    let english_requests = level_requests(level_index)
+    assert level_title(level_index) == "Three under one roof"
+    assert chinese_requests.size == english_requests.size
+    for i in 0 to chinese_requests.size {
+        assert chinese_requests[i].rule == english_requests[i].rule
+        assert chinese_requests[i].owner != english_requests[i].owner
+    }
+    assert complete_levels[level_index] && requests_met(level_index) == english_requests.size
+    chinese_ui = true
+    print("Four puzzles solved, all unlocks verified, house boundaries fixed.\n")
+}

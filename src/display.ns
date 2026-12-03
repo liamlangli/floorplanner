@@ -1,0 +1,274 @@
+use std
+use simd
+use shader
+
+struct display_vertex {
+    position: float4,
+    uv: float2
+}
+
+fn vs_display() display_vertex {
+    let vertex_index = shader_vertex_id()
+    let x = -1.0
+    let y = -1.0
+    if vertex_index == 1 { x = 3.0 }
+    if vertex_index == 2 { y = 3.0 }
+    return display_vertex { float4 { x, y, 0.5, 1.0 }, make_float2((x + 1.0) * 0.5, (1.0 - y) * 0.5) }
+}
+
+fn filmic(linear: f32) f32 {
+    let v = linear * 1.02
+    let mapped = clamp_unit(v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14))
+    if mapped < 0.0031308 { return 12.92 * mapped }
+    return 1.055 * (pow(mapped as f64, 0.416666667) as f32) - 0.055
+}
+
+fn display_color(hdr: float4) float4 {
+    return float4 { filmic(hdr.x), filmic(hdr.y), filmic(hdr.z), 1.0 }
+}
+
+fn blend_hdr(a: float4, b: float4, t: f32) float4 {
+    return float4 { blend(a.x, b.x, t), blend(a.y, b.y, t), blend(a.z, b.z, t), 1.0 }
+}
+
+fn cs_upscale_linear() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let width = shader_root_f32(2)
+    let height = shader_root_f32(3)
+    if x >= (width as i32) || y >= (height as i32) { return }
+    let input_width = shader_root_f32(4)
+    let input_height = shader_root_f32(5)
+    let sx = between(((x as f32) + 0.5) * input_width / width - 0.5, 0.0, input_width - 1.0)
+    let sy = between(((y as f32) + 0.5) * input_height / height - 0.5, 0.0, input_height - 1.0)
+    let left = sx as i32
+    let top = sy as i32
+    let right = minimum((left + 1) as f32, input_width - 1.0) as i32
+    let bottom = minimum((top + 1) as f32, input_height - 1.0) as i32
+    let fx = sx - (left as f32)
+    let upper = blend_hdr(shader_read_texture(left, top), shader_read_texture(right, top), fx)
+    let lower = blend_hdr(shader_read_texture(left, bottom), shader_read_texture(right, bottom), fx)
+    shader_write_texture(x, y, blend_hdr(upper, lower, sy - (top as f32)))
+}
+
+fn path_depth(x: i32, y: i32, width: i32) f32 {
+    return shader_buffer_f32(0, (y * width + x) * path_accumulation_stride + 3)
+}
+
+fn cs_filter_paths() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let width = shader_root_f32(2) as i32
+    let height = shader_root_f32(3) as i32
+    if x >= width || y >= height { return }
+    let color = shader_read_texture(x, y)
+    let depth = path_depth(x, y, width)
+    if depth <= 0.0 {
+        shader_write_texture(x, y, color)
+        return
+    }
+    let sum = make_float3(color.x, color.y, color.z)
+    let total = 1.0
+    let tolerance = 0.025 + 0.025 * depth
+    for dy in -1 to 2 {
+        for dx in -1 to 2 {
+            if abs(dx) + abs(dy) != 1 { continue }
+            let sx = x + dx
+            let sy = y + dy
+            if sx < 0 || sx >= width || sy < 0 || sy >= height { continue }
+            let neighbor_depth = path_depth(sx, sy, width)
+            if neighbor_depth <= 0.0 { continue }
+            let weight = clamp_unit(1.0 - abs(neighbor_depth - depth) / tolerance)
+            let nearby = shader_read_texture(sx, sy)
+            sum = add3(sum, mul3(make_float3(nearby.x, nearby.y, nearby.z), weight))
+            total = total + weight
+        }
+    }
+    let filtered = mul3(sum, 1.0 / total)
+    shader_write_texture(x, y, blend_hdr(color, float4 { filtered.x, filtered.y, filtered.z, 1.0 }, shader_root_f32(4)))
+}
+
+fn shade_moving_surface(m: material, point: float3, view_dir: float3, window_inward: float3) float4 {
+    let sun_axis = normalize3(make_float3(-0.84, 0.51, -0.24))
+    let win_dir = normalize3(add3(mul3(window_inward, -1.0), make_float3(0.0, 0.45, 0.0)))
+    let sun_nl = clamp_unit(dot3(m.normal, sun_axis))
+    let win_nl = clamp_unit(dot3(m.normal, win_dir))
+    let hemi = 0.5 + 0.5 * m.normal.y
+    let ao = blend(0.72, 1.0, smooth_unit(point.y / 0.25))
+    let sky_bounce = add3(mul3(make_float3(0.55, 0.46, 0.36), 1.0 - hemi), mul3(make_float3(0.95, 1.02, 1.12), hemi))
+    let direct_diffuse = add3(mul3(make_float3(1.45, 1.18, 0.88), sun_nl), mul3(make_float3(1.25, 1.38, 1.56), win_nl))
+    let diffuse_tint = mul3(m.albedo, (1.0 - m.metallic) * 0.90)
+    let linear = mul3(hadamard3(diffuse_tint, add3(direct_diffuse, mul3(sky_bounce, 0.65))), ao)
+
+    let spec_base = add3(mul3(make_float3(0.04, 0.04, 0.04), 1.0 - m.metallic), mul3(m.albedo, m.metallic))
+    let shininess = blend(48.0, 6.0, m.roughness)
+    let sun_half = normalize3(add3(view_dir, sun_axis))
+    let win_half = normalize3(add3(view_dir, win_dir))
+    let sun_spec = pow(clamp_unit(dot3(m.normal, sun_half)) as f64, shininess as f64) as f32
+    let win_spec = pow(clamp_unit(dot3(m.normal, win_half)) as f64, shininess as f64) as f32
+    let spec_weight = blend(0.85, 0.12, m.roughness)
+    let spec = mul3(spec_base, (sun_spec * 1.3 + win_spec * 1.1) * spec_weight)
+    return display_color(float4 { linear.x + spec.x, linear.y + spec.y, linear.z + spec.z, 1.0 })
+}
+
+fn blend_silhouette_outline(color: float4, proximity: outline_proximity, outline_px: f32, cached_depth: f32, conflict: bool) float4 {
+    let depth_tol = maximum(0.025, 0.003 * cached_depth)
+    if proximity.pixels >= outline_px + 0.75 || proximity.depth > cached_depth + depth_tol { return color }
+    let outer = 1.0 - smooth_unit((proximity.pixels - (outline_px - 0.6)) / 1.2)
+    let inner = 1.0 - smooth_unit((proximity.pixels - (outline_px - 1.8)) / 1.2)
+    let rim_col = make_float3(0.16, 0.12, 0.17)
+    let core_col = make_float3(1.0, 0.99, 0.96)
+    let rim_alpha = 0.72
+    let core_alpha = 0.95
+    if conflict {
+        rim_col = make_float3(0.38, 0.05, 0.08)
+        core_col = make_float3(0.96, 0.25, 0.30)
+        rim_alpha = 0.82
+    }
+    let rgb = make_float3(color.x, color.y, color.z)
+    rgb = add3(mul3(rgb, 1.0 - outer * rim_alpha), mul3(rim_col, outer * rim_alpha))
+    rgb = add3(mul3(rgb, 1.0 - inner * core_alpha), mul3(core_col, inner * core_alpha))
+    return float4 { rgb.x, rgb.y, rgb.z, 1.0 }
+}
+
+fn draw_selection_outline(color: float4, r: ray, cam: camera, detached: i32) float4 {
+    let face = shader_root_f32(29) as i32
+    let hidden = shader_root_f32(26) as i32
+    if !visible_to_ray(face, hidden) { return color }
+    let center = make_float3(shader_root_f32(18), shader_root_f32(30), shader_root_f32(19))
+    let normal = make_float3(0, 1, 0)
+    let wall = room_wall(face)
+    if face != 0 { normal = wall.inward }
+    let t = plane_distance(r, center, normal)
+    if t <= 0.0 { return color }
+    let p = hit_point(r, t)
+    let relative = sub3(p, center)
+    let plane_point = make_float2(0, 0)
+    if face == 0 {
+        if p.x < room_left || p.x > room_right || p.z < room_back || p.z > room_front { return color }
+        let local = rotate_y(relative, shader_root_f32(22), -shader_root_f32(23))
+        plane_point = make_float2(local.x, local.z)
+    } else {
+        let u = dot3(p, wall.tangent)
+        if u < wall.low || u > wall.high || p.y < 0.0 || p.y > room_height { return color }
+        plane_point = make_float2(dot3(relative, wall.tangent), relative.y)
+    }
+
+    let extents = make_float2(shader_root_f32(20), shader_root_f32(21))
+    let feather = maximum(0.003, cam.spread * t / shader_root_f32(25))
+    let distance = dashed_outline_distance(plane_point, extents, shader_root_f32(24))
+    if distance > outline_halo + feather { return color }
+
+    let blocker = intersect_scene_excluding(r, t - 0.0005, hidden, true, shader_root_f32(27) as i32, false, detached)
+    if blocker.finish != 0 { return color }
+
+    let edge = 1.0 - smooth_unit((distance - outline_halo + feather) / (2.0 * feather))
+    let core = 1.0 - smooth_unit((distance - 0.018 + feather) / (2.0 * feather))
+    let base = make_float3(color.x, color.y, color.z)
+    let opacity = 0.55
+    let tint = add3(mul3(base, 1.0 - edge * opacity), mul3(make_float3(1, 1, 1), core * opacity))
+    return float4 { tint.x, tint.y, tint.z, 1.0 }
+}
+
+fn fs_display(inlet: display_vertex) float4 {
+    let color = display_color(shader_sample_texture_nearest(inlet.uv))
+    let first = shader_root_f32(10) as i32
+    let end = shader_root_f32(11) as i32
+    let conflict_mask = shader_root_f32(32) as i32
+    if first >= end && conflict_mask == 0 { return color }
+
+    let cached_depth = 1000.0
+    if shader_root_f32(1) > 0.5 {
+        let sampled_depth = shader_sample_mask(inlet.uv).x
+        if sampled_depth > 0.0 { cached_depth = sampled_depth }
+    }
+    let detached = shader_root_f32(39) as i32
+    let screen_height = shader_root_f32(25)
+    let depth_eps = maximum(0.006, 0.002 * cached_depth)
+
+    let eye = make_float3(shader_root_f32(2), shader_root_f32(3), shader_root_f32(4))
+    let cam = make_camera(eye, shader_root_f32(5), shader_root_f32(6), shader_root_f32(7))
+    cam.lens_shift = shader_root_f32(8)
+    let r = pointer_ray(cam, (2.0 * inlet.uv.x - 1.0) * shader_root_f32(31), 1.0 - 2.0 * inlet.uv.y)
+    let object = selected_geometry {
+        shader_root_f32(9) as i32, first, end,
+        make_float3(shader_root_f32(12), shader_root_f32(13), shader_root_f32(14)),
+        make_float3(shader_root_f32(15), shader_root_f32(16), shader_root_f32(17))
+    }
+    let hidden = shader_root_f32(26) as i32
+    let groups_count = shader_root_f32(27) as i32
+    let static_conflict = hit { 0.0, make_float3(0, 1, 0), 0, 0 }
+    let sel_hit = hit { 0.0, make_float3(0, 1, 0), 0, 0 }
+    let center = mul3(add3(object.lower, object.upper), 0.5)
+    if conflict_mask != 0 {
+        let lower = make_float3(shader_root_f32(33), shader_root_f32(34), shader_root_f32(35))
+        let upper = make_float3(shader_root_f32(36), shader_root_f32(37), shader_root_f32(38))
+        let interval = bounds(eye, inverse_direction(r.direction), lower, upper)
+        if intersects(interval, 1000.0) {
+            let visible = intersect_scene_excluding(r, interval.far + 0.002, hidden, false, groups_count, true, detached)
+            if (conflict_mask & face_bit(visible.item)) != 0 {
+                static_conflict = visible
+            }
+        }
+        if first >= end { center = mul3(add3(lower, upper), 0.5) }
+    }
+    if first < end { sel_hit = intersect_selected_only(r, object, hidden) }
+    let sel_visible = sel_hit.finish != 0 && sel_hit.distance <= cached_depth + depth_eps
+    let surface = hit { 0.0, make_float3(0, 1, 0), 0, 0 }
+    let red = false
+    if sel_visible {
+        surface = sel_hit
+        red = (conflict_mask & face_bit(object.item)) != 0
+    } else if static_conflict.finish != 0 {
+        surface = static_conflict
+        red = true
+    }
+
+    let distance = surface.distance
+    if surface.finish == 0 {
+        // Use a nearby depth for helper lanes so stripes do not jump to the eye at the silhouette.
+        let depth = dot3(sub3(center, eye), cam.forward)
+        distance = depth / maximum(0.001, dot3(r.direction, cam.forward))
+    }
+    let point = add3(r.origin, mul3(r.direction, distance))
+    let phase = selection_stripe_phase(point)
+    // fwidth on the continuous world-space phase, before wrapping or masking the selection.
+    let filter_width = abs(ddx(phase)) + abs(ddy(phase))
+
+    if sel_visible && detached != 0 {
+        let n = sel_hit.normal
+        if dot3(n, r.direction) > 0.0 { n = mul3(n, -1.0) }
+        let m = material_at_surface(sel_hit.finish, point, n, shader_root_f32(40), shader_root_f32(41), shader_root_f32(42), shader_root_f32(43), shader_root_f32(44) as i32, shader_root_f32(45), shader_root_f32(46))
+        let win_wall = room_wall(shader_root_f32(47) as i32)
+        color = shade_moving_surface(m, point, mul3(r.direction, -1.0), win_wall.inward)
+    }
+    if surface.finish != 0 {
+        let offset = shader_root_f32(28)
+        let shade = selection_stripe_shade(phase - offset, filter_width)
+        let stripe = float4 { shade, shade, shade, 1.0 }
+        if red { stripe = float4 { 0.93 * shade, 0.18 * shade, 0.26 * shade, 1.0 } }
+        color = blend_hdr(color, stripe, 0.16)
+        if sel_visible { return color }
+    }
+    if !sel_visible && first < end {
+        if shader_root_f32(20) > 0.0 { color = draw_selection_outline(color, r, cam, detached) }
+        let outline_px = selection_outline_width_px(screen_height)
+        let prox = selected_outline_proximity(r, object, hidden, cam, screen_height, outline_px)
+        color = blend_silhouette_outline(color, prox, outline_px, cached_depth, (conflict_mask & face_bit(object.item)) != 0)
+    }
+    return color
+}
+
+fn cs_encode() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let width = shader_root_f32(2) as i32
+    let height = shader_root_f32(3) as i32
+    if x >= width || y >= height { return }
+    let pixel = display_color(shader_read_texture(x, y))
+    let r = (pixel.x * 255.0 + 0.5) as u32
+    let g = (pixel.y * 255.0 + 0.5) as u32
+    let b = (pixel.z * 255.0 + 0.5) as u32
+    let packed = r | (g << 8u) | (b << 16u) | 4278190080u
+    shader_buffer_store_i32(0, y * width + x, packed as i32)
+}

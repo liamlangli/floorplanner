@@ -1,0 +1,255 @@
+use std
+use simd
+
+lit shape_stride = 12
+lit group_stride = 8
+lit shape_limit = 128
+lit group_limit = 10
+
+lit plaster = 1
+lit oak = 2
+lit shell = 3
+lit frame_white = 4
+lit linen = 5
+lit olive = 6
+lit terracotta = 7
+lit walnut = 8
+lit rug = 9
+lit black_metal = 10
+lit travertine = 11
+lit book_green = 12
+lit paper = 13
+lit ceramic = 14
+lit leaf = 15
+lit dirt = 16
+lit ground = 17
+lit canvas = 18
+
+let shapes = [f32](shape_limit * shape_stride)
+let groups = [f32](group_limit * group_stride)
+let shape_count = 0
+let group_count = 0
+let offset_x = 0.0
+let offset_z = 0.0
+let shape_item = 0
+let shape_heading = 0.0
+
+fn furniture_group(item: i32) {
+    start_group()
+    offset_x = item_x[item] - home_x[item]
+    offset_z = item_z[item] - home_z[item]
+    shape_item = item
+    shape_heading = item_yaw[item]
+}
+
+fn start_group() {
+    offset_x = 0.0
+    offset_z = 0.0
+    shape_item = 0
+    shape_heading = 0.0
+    let slot = group_count * group_stride
+    groups[slot] = 100.0
+    groups[slot + 1] = 100.0
+    groups[slot + 2] = 100.0
+    groups[slot + 3] = -100.0
+    groups[slot + 4] = -100.0
+    groups[slot + 5] = -100.0
+    groups[slot + 6] = shape_count as f32
+    group_count = group_count + 1
+}
+
+fn shape(local_x: f32, y: f32, local_z: f32, width: f32, height: f32, depth: f32, radius: f32, yaw: f32, finish: i32, cutaway: i32) {
+    let x = local_x + offset_x
+    let z = local_z + offset_z
+    if shape_heading != 0.0 {
+        let cx = home_x[shape_item]
+        let cz = home_z[shape_item]
+        let offset = rotate_y(make_float3(local_x - cx, 0, local_z - cz), cos(shape_heading as f64) as f32, sin(shape_heading as f64) as f32)
+        x = item_x[shape_item] + offset.x
+        z = item_z[shape_item] + offset.z
+    }
+    let slot = shape_count * shape_stride
+    let c = cos((yaw + shape_heading) as f64) as f32
+    let s = sin((yaw + shape_heading) as f64) as f32
+    let hx = width * 0.5
+    let hy = height * 0.5
+    let hz = depth * 0.5
+    shapes[slot] = x
+    shapes[slot + 1] = y
+    shapes[slot + 2] = z
+    shapes[slot + 3] = hx
+    shapes[slot + 4] = hy
+    shapes[slot + 5] = hz
+    shapes[slot + 6] = radius
+    shapes[slot + 7] = c
+    shapes[slot + 8] = s
+    shapes[slot + 9] = finish as f32
+    shapes[slot + 10] = cutaway as f32
+    let item = cutaway
+    if shape_item != 0 { item = shape_item }
+    shapes[slot + 11] = item as f32
+    shape_count = shape_count + 1
+    let group = (group_count - 1) * group_stride
+    let half_x = abs(c) * hx + abs(s) * hz
+    let half_z = abs(s) * hx + abs(c) * hz
+    groups[group] = minimum(groups[group], x - half_x - 0.001)
+    groups[group + 1] = minimum(groups[group + 1], y - hy - 0.001)
+    groups[group + 2] = minimum(groups[group + 2], z - half_z - 0.001)
+    groups[group + 3] = maximum(groups[group + 3], x + half_x + 0.001)
+    groups[group + 4] = maximum(groups[group + 4], y + hy + 0.001)
+    groups[group + 5] = maximum(groups[group + 5], z + half_z + 0.001)
+    groups[group + 7] = shape_count as f32
+}
+
+fn box(x: f32, y: f32, z: f32, width: f32, height: f32, depth: f32, radius: f32, finish: i32) {
+    shape(x, y, z, width, height, depth, radius, 0.0, finish, 0)
+}
+
+fn wall_box(face: i32, u: f32, y: f32, inset: f32, width: f32, height: f32, depth: f32, radius: f32, finish: i32) {
+    let wall = room_wall(face)
+    let p = wall_point(wall, u, y, inset)
+    shape(p.x, p.y, p.z, width, height, depth, radius, wall.yaw, finish, face)
+}
+
+fn solid_wall(face: i32) {
+    let wall = room_wall(face)
+    let length = wall.high - wall.low
+    let middle = (wall.low + wall.high) * 0.5
+    if face == back_wall || face == front_wall { length = length + 2.0 * wall_depth }
+    wall_box(face, middle, room_height * 0.5, -wall_depth * 0.5, length, room_height, wall_depth, 0.012, plaster)
+}
+
+fn window_wall_geometry() {
+    let face = window_wall
+    let wall = room_wall(face)
+    let low = wall.low
+    let high = wall.high
+    if face == back_wall || face == front_wall {
+        low = low - wall_depth
+        high = high + wall_depth
+    }
+    let center = (low + high) * 0.5
+    let length = high - low
+    let opening_start = window_center - window_half_span
+    let opening_end = window_center + window_half_span
+    let span = 2.0 * window_half_span
+    let top = window_sill + window_height
+    let mid = window_sill + window_height * 0.5
+    let inset = -wall_depth * 0.5
+    wall_box(face, center, window_sill * 0.5, inset, length, window_sill, wall_depth, 0.0, plaster)
+    wall_box(face, center, (top + room_height) * 0.5, inset, length, room_height - top, wall_depth, 0.0, plaster)
+    wall_box(face, (low + opening_start) * 0.5, mid, inset, opening_start - low, window_height, wall_depth, 0.0, plaster)
+    wall_box(face, (high + opening_end) * 0.5, mid, inset, high - opening_end, window_height, wall_depth, 0.0, plaster)
+    shape_item = window_item
+    wall_box(face, window_center, window_sill + 0.024, -0.035, span + 0.14, 0.048, 0.32, 0.009, travertine)
+    wall_box(face, window_center, top - 0.023, inset, span, 0.046, 0.13, 0.007, frame_white)
+    for index in 0 to 3 {
+        let u = opening_start + 0.032 + (index as f32) * (span - 0.064) * 0.5
+        wall_box(face, u, mid, inset, 0.064, window_height, 0.13, 0.009, frame_white)
+    }
+    wall_box(face, window_center, mid, inset, span, 0.043, 0.12, 0.006, frame_white)
+}
+
+fn architecture() {
+    start_group()
+    let cx = (room_left + room_right) * 0.5
+    let cz = (room_back + room_front) * 0.5
+    let width = room_right - room_left
+    let depth = room_front - room_back
+    shape(cx - 0.065, -0.14, cz - 0.065, width + 0.19, 0.27, depth + 0.19, 0.028, 0, shell, floor_cut)
+    shape(cx, -0.023, cz, width + 0.03, 0.056, depth + 0.03, 0.012, 0, oak, floor_cut)
+    shape(cx, room_height + 0.09, cz, width + 0.30, 0.18, depth + 0.30, 0.010, 0, plaster, ceiling_cut)
+    for face in front_wall to left_wall + 1 {
+        if !is_room_wall(face) { continue }
+        if face != window_wall { solid_wall(face) }
+        let wall = room_wall(face)
+        wall_box(face, (wall.low + wall.high) * 0.5, 0.054, 0.018, wall.high - wall.low - 0.01, 0.108, 0.036, 0.006, frame_white)
+    }
+    shape_item = art_item
+    wall_box(art_wall, art_center, art_y, 0.035, art_width, art_height, 0.067, 0.012, walnut)
+    wall_box(art_wall, art_center, art_y, 0.074, 1.30, 0.76, 0.020, 0.003, canvas)
+    start_group()
+    window_wall_geometry()
+}
+
+fn sofa() {
+    furniture_group(sofa_item)
+    box(0.20, 0.255, -1.64, 2.70, 0.30, 1.05, 0.082, linen)
+    box(0.20, 0.57, -2.02, 2.67, 0.83, 0.27, 0.101, linen)
+    for side in 0 to 2 {
+        let sign = (side as f32) * 2.0 - 1.0
+        let x = 0.20 + sign * 1.23
+        box(x, 0.49, -1.64, 0.26, 0.52, 1.03, 0.075, linen)
+        box(x, 0.082, -1.26, 0.09, 0.164, 0.09, 0.014, walnut)
+        box(x, 0.082, -2.01, 0.09, 0.164, 0.09, 0.014, walnut)
+    }
+    for seat in 0 to 3 {
+        let x = -0.59 + (seat as f32) * 0.79
+        box(x, 0.465, -1.56, 0.78, 0.16, 0.76, 0.065, linen)
+        box(x, 0.76, -1.875, 0.78, 0.48, 0.235, 0.099, linen)
+    }
+    shape(-0.74, 0.745, -1.64, 0.43, 0.43, 0.19, 0.084, -0.21, olive, 0)
+    shape(1.03, 0.73, -1.633, 0.39, 0.39, 0.176, 0.080, 0.24, terracotta, 0)
+}
+
+fn table() {
+    furniture_group(table_item)
+    shape(0.35, 0.435, -0.08, 1.48, 0.12, 0.77, 0.055, -0.08, travertine, 0)
+    box(0.35, 0.195, -0.08, 0.82, 0.35, 0.45, 0.11, walnut)
+    shape(0.04, 0.51, -0.13, 0.34, 0.037, 0.23, 0.008, 0.18, book_green, 0)
+    shape(0.07, 0.541, -0.12, 0.29, 0.023, 0.19, 0.004, 0.32, paper, 0)
+    shape(0.68, 0.564, 0.00, 0.22, 0.143, 0.21, -1.0, 0.0, ceramic, 0)
+}
+
+fn chair() {
+    furniture_group(chair_item)
+    box(-1.92, 0.405, 0.63, 0.82, 0.16, 0.81, 0.075, olive)
+    box(-2.27, 0.69, 0.63, 0.19, 0.58, 0.83, 0.085, olive)
+    for index in 0 to 2 {
+        let z = 0.30 + (index as f32) * 0.66
+        box(-1.93, 0.63, z, 0.81, 0.056, 0.066, 0.023, walnut)
+        box(-1.63, 0.323, z, 0.052, 0.638, 0.052, 0.013, walnut)
+        box(-2.22, 0.185, z, 0.052, 0.37, 0.052, 0.013, walnut)
+    }
+}
+
+fn console() {
+    furniture_group(console_item)
+    box(2.22, 0.46, -1.94, 1.02, 0.55, 0.62, 0.045, walnut)
+    box(2.22, 0.748, -1.94, 1.065, 0.053, 0.65, 0.018, travertine)
+    for index in 0 to 3 {
+        let x = 1.89 + (index as f32) * 0.33
+        box(x, 0.466, -1.616, 0.315, 0.495, 0.035, 0.011, walnut)
+        box(x, 0.60, -1.588, 0.088, 0.019, 0.026, 0.007, black_metal)
+    }
+    box(2.22, 0.11, -1.94, 0.83, 0.22, 0.45, 0.025, black_metal)
+    shape(2.36, 0.913, -1.97, 0.275, 0.31, 0.275, -1.0, 0.0, ceramic, 0)
+    shape(2.36, 1.062, -1.97, 0.13, 0.122, 0.13, -1.0, 0.0, ceramic, 0)
+}
+
+fn plant() {
+    furniture_group(plant_item)
+    box(-2.32, 0.183, -1.65, 0.435, 0.36, 0.435, 0.12, terracotta)
+    box(-2.32, 0.362, -1.65, 0.338, 0.018, 0.338, 0.006, dirt)
+    box(-2.32, 0.72, -1.65, 0.032, 0.73, 0.031, 0.013, walnut)
+    shape(-2.46, 0.83, -1.56, 0.41, 0.10, 0.20, -1.0, 0.32, leaf, 0)
+    shape(-2.15, 0.94, -1.57, 0.40, 0.085, 0.20, -1.0, 0.48, leaf, 0)
+    shape(-2.39, 1.08, -1.79, 0.37, 0.087, 0.18, -1.0, 0.75, leaf, 0)
+    shape(-2.13, 1.14, -1.73, 0.40, 0.083, 0.17, -1.0, -0.60, leaf, 0)
+    shape(-2.37, 1.24, -1.63, 0.30, 0.13, 0.18, -1.0, -0.3, leaf, 0)
+    shape(-2.34, 0.70, -1.47, 0.21, 0.078, 0.38, -1.0, 0.3, leaf, 0)
+}
+
+fn build_room() {
+    shape_count = 0
+    group_count = 0
+    architecture()
+    furniture_group(rug_item)
+    box(0.33, 0.016, -0.02, 3.05, 0.029, 2.40, 0.013, rug)
+    sofa()
+    table()
+    chair()
+    console()
+    plant()
+    update_furniture_conflicts()
+}

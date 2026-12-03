@@ -1,0 +1,28 @@
+use os
+use ui
+
+let chinese_ui = true
+let language_path = ""
+
+fn translate(chinese: str, english: str) str {
+    if chinese_ui { return chinese }
+    return english
+}
+
+fn interface_face() i32 {
+    if chinese_ui { return UI_FONT_ZH }
+    return UI_FONT_MAIN
+}
+
+fn load_language() {
+    let folder = os_app_data_dir("Room Briefs")
+    if folder == "" { return }
+    language_path = `{folder}/language`
+    chinese_ui = os_read_file(language_path) != "en"
+}
+
+fn save_language() {
+    if language_path != "" {
+        os_write_file_atomic(language_path, translate("zh", "en"))
+    }
+}

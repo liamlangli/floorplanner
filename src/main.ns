@@ -1,0 +1,662 @@
+use std
+use os
+use io
+use simd
+use view
+use gpu
+use shader
+use ui
+
+lit default_yaw = -0.65
+lit default_pitch = -0.41
+lit default_zoom = 0.40
+lit key_turn_left = 81
+lit key_turn_right = 69
+lit key_cutaway = 67
+lit key_reset = 82
+lit key_save = 80
+lit key_brief = 258
+lit key_escape = 256
+
+let room_shader = 0u
+let encode_shader = 0u
+let display_shader = 0u
+let upscale_shader = 0u
+let filter_shader = 0u
+let depth_shader = 0u
+let display_state = 0u
+let shape_gpu = 0ul
+let group_gpu = 0ul
+
+struct trace_target {
+    hdr: u32,
+    filtered: u32,
+    scaler: u32,
+    width: i32,
+    height: i32
+}
+
+let settled_target = trace_target { 0u, 0u, 0u, 0, 0 }
+let motion_target = settled_target
+let active_target = settled_target
+let path_accumulation = 0ul
+let upscaled_hdr = 0u
+let static_depth = 0u
+let static_depth_dirty = true
+let detached_item = 0
+let trace_row = 0
+let output_width = 0
+let output_height = 0
+let last_motion = 0.0 as f64
+let tracing_motion = false
+let sample_count = 0
+let yaw = default_yaw
+let pitch = default_pitch
+let zoom = default_zoom
+let cutaway = true
+let eye = float3 { 5.8, 5.0, 7.6 }
+let camera_drag_button = 0
+let orbit_radius = 10.6
+let orbit_center = float3 { 0, 0.80, -0.12 }
+let last_x = 0.0
+let last_y = 0.0
+let export_result = 0
+
+fn init_renderer(interactive: bool) bool {
+    if interactive { reset_puzzle(0) } else { init_plan() }
+    build_room()
+    let flags = GPU_MEM_SHARED | GPU_MEM_FRAMES
+    shape_gpu = gpu_malloc((shape_limit * shape_stride * 4) as u64, flags, "editable room shape geometry")
+    group_gpu = gpu_malloc((group_limit * group_stride * 4) as u64, flags, "editable room group bounds")
+    if shape_gpu == 0ul || group_gpu == 0ul { return false }
+    room_shader = gpu_shader_compute(cs_room).resource_id
+    encode_shader = gpu_shader_compute(cs_encode).resource_id
+    if interactive {
+        display_shader = gpu_shader_graphics(vs_display, fs_display).resource_id
+        upscale_shader = gpu_shader_compute(cs_upscale_linear).resource_id
+        filter_shader = gpu_shader_compute(cs_filter_paths).resource_id
+        depth_shader = gpu_shader_compute(cs_static_depth).resource_id
+        display_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    }
+    return room_shader != 0u && encode_shader != 0u && (!interactive || (display_shader != 0u && upscale_shader != 0u && depth_shader != 0u))
+}
+
+fn reset_lighting() {
+    sample_count = 0
+    trace_row = 0
+}
+
+fn release_trace_target(target: trace_target) {
+    gpu_fx_destroy(target.scaler)
+    gpu_texture_destroy(target.hdr)
+    gpu_texture_destroy(target.filtered)
+}
+
+fn release_render_targets() {
+    release_trace_target(settled_target)
+    release_trace_target(motion_target)
+    gpu_texture_destroy(upscaled_hdr)
+    gpu_texture_destroy(static_depth)
+    if path_accumulation != 0ul { gpu_free(path_accumulation) }
+    settled_target = trace_target { 0u, 0u, 0u, 0, 0 }
+    motion_target = settled_target
+    active_target = settled_target
+    upscaled_hdr = 0u
+    static_depth = 0u
+    static_depth_dirty = true
+    path_accumulation = 0ul
+}
+
+fn create_trace_target(width: i32, height: i32, usage: u32, spatial_supported: bool) trace_target {
+    let hdr = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA16F, usage, 1, GPU_TEXTURE_2D, "path traced HDR lighting")
+    let filtered = 0u
+    if filter_shader != 0u && upscaled_hdr != 0u {
+        filtered = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA16F, usage, 1, GPU_TEXTURE_2D, "filtered HDR lighting")
+    }
+    let scaler = 0u
+    if hdr != 0u && upscaled_hdr != 0u && spatial_supported {
+        scaler = gpu_fx_create(GPU_FX_SPATIAL, hdr, 0u, 0u, upscaled_hdr)
+    }
+    return trace_target { hdr, filtered, scaler, width, height }
+}
+
+fn resize_render_targets(width: i32, height: i32, viewport: bool) bool {
+    let input_width = width
+    let input_height = height
+    if viewport {
+        input_width = viewport_trace_extent(width)
+        input_height = viewport_trace_extent(height)
+    }
+    let needs_upscale = input_width != width || input_height != height
+    if width == output_width && height == output_height && input_width == settled_target.width && input_height == settled_target.height &&
+        settled_target.hdr != 0u && path_accumulation != 0ul && (!needs_upscale || upscaled_hdr != 0u) && (!viewport || static_depth != 0u) { return true }
+    if settled_target.hdr != 0u || upscaled_hdr != 0u || static_depth != 0u { gpu_wait_idle() }
+    release_render_targets()
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_WRITE) as u32
+    let bytes = (input_width as u64) * (input_height as u64) * (path_accumulation_stride as u64) * 4ul
+    path_accumulation = gpu_malloc(bytes, GPU_MEM_DEVICE, "FP32 path accumulation by pixel")
+    if needs_upscale {
+        let output_usage = usage | (GPU_TEXTURE_USAGE_RENDER_TARGET as u32)
+        upscaled_hdr = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA16F, output_usage, 1, GPU_TEXTURE_2D, "full resolution HDR lighting")
+    }
+    if viewport {
+        static_depth = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_R16F, usage, 1, GPU_TEXTURE_2D, "cached f16 static scene depth")
+        static_depth_dirty = true
+    }
+    let spatial_supported = needs_upscale && gpu_fx_supported(GPU_FX_SPATIAL)
+    settled_target = create_trace_target(input_width, input_height, usage, spatial_supported)
+    if needs_upscale && upscaled_hdr != 0u {
+        motion_target = create_trace_target(motion_trace_extent(width), motion_trace_extent(height), usage, spatial_supported)
+    }
+    active_target = settled_target
+    tracing_motion = false
+    output_width = width
+    output_height = height
+    reset_lighting()
+    return settled_target.hdr != 0u && path_accumulation != 0ul && (!needs_upscale || upscaled_hdr != 0u) && (!viewport || static_depth != 0u)
+}
+
+fn upscale_lighting() {
+    if upscaled_hdr == 0u { return }
+    let source = active_target.hdr
+    if filter_shader != 0u && active_target.filtered != 0u && sample_count < 64 {
+        let strength = 1.0 - unit_sqrt((sample_count as f32) / 64.0)
+        let filter_root = [source as f32, active_target.filtered as f32, active_target.width as f32, active_target.height as f32,
+            strength, 0.0, 0.0, 0.0]
+        gpu_set_shader(filter_shader)
+        gpu_set_root_data(filter_root, 32)
+        gpu_set_storage_at(0, path_accumulation)
+        gpu_dispatch("depth-guided early sample filter", active_target.width, active_target.height, 1)
+        source = active_target.filtered
+    }
+    if active_target.scaler != 0u {
+        let frame = gpu_fx_frame_default()
+        if gpu_fx_encode(active_target.scaler, source, 0u, 0u, 0u, upscaled_hdr, ref frame) { return }
+    }
+    let root = [source as f32, upscaled_hdr as f32, output_width as f32, output_height as f32,
+        active_target.width as f32, active_target.height as f32, 0.0, 0.0]
+    gpu_set_shader(upscale_shader)
+    gpu_set_root_data(root, 32)
+    gpu_dispatch("bilinear HDR upscale", output_width, output_height, 1)
+}
+
+fn upload_room_geometry() {
+    gpu_write(shape_gpu, shapes, (shape_count * shape_stride * 4) as u64)
+    gpu_write(group_gpu, groups, (group_count * group_stride * 4) as u64)
+}
+
+fn dispatch_static_depth(spread: f32, shift: f32) {
+    let cut = 0.0
+    if cutaway { cut = 1.0 }
+    let root = [
+        0.0, static_depth as f32, output_width as f32, output_height as f32,
+        0.0, yaw, pitch, spread, group_count as f32, cut,
+        room_left, room_right, room_back, room_front, window_center, item_x[rug_item],
+        item_z[rug_item], art_center, 1.0, eye.x, eye.y, eye.z, room_height, window_sill, art_y,
+        cos(item_yaw[rug_item] as f64) as f32, sin(item_yaw[rug_item] as f64) as f32, shift,
+        window_wall as f32, art_wall as f32, 0.0, output_height as f32,
+        (output_width as f32) / (output_height as f32), 1.0, detached_item as f32, 0.0,
+    ]
+    gpu_set_shader(depth_shader)
+    gpu_set_root_data(root, 144)
+    gpu_set_storage_at(0, shape_gpu)
+    gpu_set_storage_at(1, group_gpu)
+    gpu_dispatch("cache f16 static scene depth", output_width, output_height, 1)
+}
+
+fn dispatch_path_tile(spread: f32, shift: f32, first_row: i32, rows: i32, batch: i32) {
+    let cut = 0.0
+    if cutaway { cut = 1.0 }
+    let vertices = full_path_vertices
+    if tracing_motion { vertices = motion_path_vertices }
+    let root = [
+        0.0, active_target.hdr as f32, active_target.width as f32, active_target.height as f32,
+        sample_count as f32, yaw, pitch, spread, group_count as f32, cut,
+        room_left, room_right, room_back, room_front, window_center, item_x[rug_item],
+        item_z[rug_item], art_center, batch as f32, eye.x, eye.y, eye.z, room_height, window_sill, art_y,
+        cos(item_yaw[rug_item] as f64) as f32, sin(item_yaw[rug_item] as f64) as f32, shift,
+        window_wall as f32, art_wall as f32, first_row as f32, rows as f32,
+        (output_width as f32) / (output_height as f32), vertices as f32, detached_item as f32, 0.0,
+    ]
+    gpu_set_shader(room_shader)
+    gpu_set_root_data(root, 144)
+    gpu_set_storage_at(0, shape_gpu)
+    gpu_set_storage_at(1, group_gpu)
+    gpu_set_storage_at(2, path_accumulation)
+    gpu_dispatch("accumulate light paths", active_target.width, rows, 1)
+}
+
+fn trace_samples(batch: i32, spread: f32, shift: f32) {
+    let rows = trace_rows_per_dispatch(active_target.width, active_target.height)
+    if upscaled_hdr != 0u && batch > 1 { rows = maximum(1.0, (rows / batch) as f32) as i32 }
+    if rows > active_target.height - trace_row { rows = active_target.height - trace_row }
+    dispatch_path_tile(spread, shift, trace_row, rows, batch)
+    trace_row = trace_row + rows
+    // SPP represents completed sweeps across the entire viewport.
+    if trace_row == active_target.height {
+        trace_row = 0
+        sample_count = sample_count + batch
+    }
+}
+
+fn export_png(path: str, color: u32) bool {
+    let bytes = output_width * output_height * 4
+    let readback = gpu_malloc(bytes as u64, GPU_MEM_SHARED, "tone mapped PNG readback")
+    if readback == 0ul { return false }
+    let root = [color as f32, 0.0, output_width as f32, output_height as f32]
+    gpu_set_shader(encode_shader)
+    gpu_set_root_data(root, 16)
+    gpu_set_storage_at(0, readback)
+    gpu_dispatch("tone map render for PNG export", output_width, output_height, 1)
+    gpu_commit()
+    gpu_wait_idle()
+    let rgba = [u8](bytes)
+    let copied = gpu_read(readback, rgba, bytes as u64)
+    gpu_free(readback)
+    if !copied { return false }
+    let image = io_image { output_width, output_height, 4, rgba }
+    return io_save_image(path, ref image)
+}
+
+fn reset_camera() {
+    yaw = default_yaw
+    pitch = default_pitch
+    zoom = default_zoom
+    orbit_radius = 10.6
+    orbit_center = make_float3(0, 0.80, -0.12)
+}
+
+fn orbit_camera(layout: workspace_layout) camera {
+    let preview = layout.preview
+    let frame = make_camera(eye, yaw, pitch, zoom)
+    eye = sub3(orbit_center, mul3(frame.forward, orbit_radius))
+    let clear_width = preview.w
+    let shift = 0.0
+    if layout.has_brief {
+        clear_width = preview.w - layout.brief.w - 18.0
+        shift = -minimum(0.68, (layout.brief.w / preview.h * 0.84) as f32)
+    }
+    let spread = zoom * maximum(1.0, (1.01 * preview.h / clear_width) as f32)
+    let cam = make_camera(eye, yaw, pitch, spread)
+    cam.lens_shift = shift
+    return cam
+}
+
+fn update_camera(v: ref view, preview: ui_rect, cam: camera, pointer: float2, over: bool, begin_orbit: bool) bool {
+    let x = pointer.x
+    let y = pointer.y
+    let started = false
+    if !dragging_piece && camera_drag_button == 0 {
+        if over && v.mouse_right_pressed {
+            camera_drag_button = 2
+            started = true
+        } else if begin_orbit {
+            camera_drag_button = 1
+            last_x = scene_press_origin.x
+            last_y = scene_press_origin.y
+        }
+    }
+    let changed = false
+    if camera_drag_button != 0 && !started {
+        let dx = x - last_x
+        let dy = y - last_y
+        if camera_drag_button == 2 {
+            orbit_center = add3(orbit_center, orbit_pan_offset(cam, orbit_radius, preview.h as f32, dx, dy))
+            changed = dx != 0.0 || dy != 0.0
+        } else {
+            let before = pitch
+            yaw = fraction((yaw - dx * 0.007) / (2.0 * pi)) * (2.0 * pi)
+            pitch = between(pitch - dy * 0.006, -1.553343, 1.553343)
+            changed = dx != 0.0 || pitch != before
+        }
+    }
+    if camera_drag_button == 1 && !v.mouse_down { camera_drag_button = 0 }
+    if camera_drag_button == 2 && !v.mouse_right_down { camera_drag_button = 0 }
+    last_x = x
+    last_y = y
+    if over && v.scroll_y != 0.0 && !dragging_piece {
+        let before = orbit_radius
+        orbit_radius = between(orbit_radius * (exp(v.scroll_y * 0.008) as f32), 2.9, 22.0)
+        changed = changed || before != orbit_radius
+    }
+    return changed
+}
+
+fn update_settings(v: ref view, layout: workspace_layout, mx: f64, my: f64) bool {
+    if view_take_key_press(v, key_escape) >= 0 { settings_open = false }
+    if !v.mouse_pressed { return false }
+    if in_rect(layout.settings_button, mx, my) {
+        settings_open = !settings_open
+        return true
+    }
+    if !settings_open { return false }
+
+    let picked_chinese = in_rect(layout.chinese_option, mx, my)
+    let picked_english = in_rect(layout.english_option, mx, my)
+    if (picked_chinese || picked_english) && chinese_ui != picked_chinese {
+        chinese_ui = picked_chinese
+        save_language()
+        brief_scroll = 0.0
+        view_set_title(v, translate("房间委托", "Room Briefs"))
+    }
+    settings_open = false
+    return true
+}
+
+fn left_event_position(v: ref view, ui: ref ui_renderer, phase: i32, fallback: float2) float2 {
+    let position = fallback
+    for i in 0 to view_input_count(v) {
+        let event = view_input_at(v, i)
+        if event.device == VIEW_INPUT_DEVICE_MOUSE && event.phase == phase {
+            position = make_float2(ui_content_x(ui, event.x) as f32, ui_content_y(ui, event.y) as f32)
+        }
+    }
+    return position
+}
+
+fn draw_frame(v: ref view, ui: ref ui_renderer) {
+    ui_resize(ui)
+    let canvas_width = ui_canvas_width(ui)
+    let canvas_height = ui_canvas_height(ui)
+    let w = v.framebuffer_width
+    let h = v.framebuffer_height
+    if canvas_width <= 0 || canvas_height <= 0 || w <= 0 || h <= 0 { return }
+    let layout = editor_layout(canvas_width as f64, canvas_height as f64)
+    let mx = ui_content_x(ui, v.mouse_x)
+    let my = ui_content_y(ui, v.mouse_y)
+    let current = make_float2(mx as f32, my as f32)
+    let press = current
+    let release = current
+    if v.mouse_pressed { press = left_event_position(v, ui, VIEW_INPUT_PHASE_BEGAN, current) }
+    if v.mouse_released { release = left_event_position(v, ui, VIEW_INPUT_PHASE_ENDED, current) }
+    let click_x = press.x as f64
+    let click_y = press.y as f64
+    let menu_consumed_click = update_settings(v, layout, click_x, click_y)
+    if menu_consumed_click { layout = editor_layout(canvas_width as f64, canvas_height as f64) }
+    let clicked = v.mouse_pressed && !menu_consumed_click
+    let over_brief_button = in_rect(layout.brief_button, click_x, click_y)
+    let over_settings = in_rect(layout.settings_button, click_x, click_y)
+    let over_language = settings_open && (in_rect(layout.chinese_option, click_x, click_y) || in_rect(layout.english_option, click_x, click_y))
+    let changed = false
+    if view_take_key_press(v, key_brief) >= 0 || (clicked && over_brief_button) {
+        show_brief = !show_brief
+        layout = editor_layout(canvas_width as f64, canvas_height as f64)
+        changed = true
+    }
+    let over_cut = in_rect(layout.cut_button, click_x, click_y)
+    let over_reset = in_rect(layout.reset_button, click_x, click_y)
+    let over_save = in_rect(layout.save_button, click_x, click_y)
+    let over_previous = layout.has_brief && level_index > 0 && in_rect(layout.previous_button, click_x, click_y)
+    let over_restart = layout.has_brief && in_rect(layout.restart_button, click_x, click_y)
+    let over_next = layout.has_brief && level_index < furthest_level && conflicts.mask == 0 && in_rect(layout.next_button, click_x, click_y)
+    let over_scene = in_rect(layout.preview, mx, my) && !over_hud(layout, mx, my) && !menu_consumed_click && !settings_open
+    let press_on_scene = clicked && !settings_open && in_rect(layout.preview, click_x, click_y) && !over_hud(layout, click_x, click_y)
+    let release_on_scene = !settings_open && in_rect(layout.preview, release.x as f64, release.y as f64) && !over_hud(layout, release.x as f64, release.y as f64)
+    if !settings_open && layout.has_brief && in_rect(layout.brief, mx, my) && v.scroll_y != 0.0 {
+        brief_scroll = between((brief_scroll - v.scroll_y) as f32, 0.0, brief_scroll_limit as f32) as f64
+    }
+    let save = view_take_key_press(v, key_save) >= 0 || (clicked && over_save)
+    let cam = orbit_camera(layout)
+    let pointer = current
+    if v.mouse_released && camera_drag_button != 2 { pointer = release }
+    let begin_orbit = false
+    if camera_drag_button == 0 && !dragging_piece {
+        begin_orbit = update_scene_gesture(v, ui, layout.preview, cam, cutaway, press, pointer, press_on_scene, release_on_scene)
+    }
+    let camera_changed = update_camera(v, layout.preview, cam, pointer, over_scene, begin_orbit)
+    if camera_changed { changed = true }
+    cam = orbit_camera(layout)
+    let was_dragging = dragging_piece
+    let geometry_changed = update_piece_drag(v, layout.preview, cam, pointer, cutaway)
+    let turn = 0.0
+    if view_take_key_press(v, key_turn_left) >= 0 { turn = -pi / 12.0 }
+    if view_take_key_press(v, key_turn_right) >= 0 { turn = pi / 12.0 }
+    if turn != 0.0 && !dragging_piece && selected.item >= sofa_item && selected.item < art_item {
+        if rotate_piece(selected.item, item_yaw[selected.item] + turn) { geometry_changed = true }
+    }
+
+    if clicked && (over_previous || over_restart || (over_next && !geometry_changed)) {
+        let target = level_index
+        if over_previous { target = target - 1 }
+        if over_next { target = target + 1 }
+        reset_puzzle(target)
+        brief_scroll = 0.0
+        layout = editor_layout(canvas_width as f64, canvas_height as f64)
+        reset_camera()
+        cam = orbit_camera(layout)
+        cutaway = true
+        selected.item = 0
+        dragging_piece = false
+        scene_press_pending = false
+        geometry_changed = true
+    }
+    let want_detached = 0
+    if dragging_piece && detachable_item(selected.item) { want_detached = selected.item }
+    let detached_changed = want_detached != detached_item
+    detached_item = want_detached
+    if geometry_changed { build_room() }
+    let non_detached_geometry = geometry_changed && detached_item == 0 && !detached_changed
+    if !dragging_piece && (geometry_changed || was_dragging) { register_solution() }
+    if view_take_key_press(v, key_cutaway) >= 0 || (clicked && over_cut) {
+        cutaway = !cutaway
+        changed = true
+    }
+    if view_take_key_press(v, key_reset) >= 0 || (clicked && over_reset) {
+        reset_camera()
+        cam = orbit_camera(layout)
+        cutaway = true
+        changed = true
+    }
+    let cursor = VIEW_CURSOR_ARROW
+    if over_cut || over_reset || over_save || over_brief_button || over_settings || over_language || over_previous || over_restart || over_next { cursor = VIEW_CURSOR_POINTER }
+    if dragging_piece || camera_drag_button != 0 { cursor = VIEW_CURSOR_MOVE }
+    view_set_cursor(v, cursor)
+    view_input_reset(v)
+    let lighting_changed = changed || detached_changed || (geometry_changed && detached_item == 0)
+    if lighting_changed {
+        reset_lighting()
+        static_depth_dirty = true
+        export_result = 0
+    }
+
+    if !resize_render_targets(w, h, true) {
+        draw_editor(ui, layout, mx, my, cutaway, camera_drag_button != 0, 0, translate("无法分配光追缓冲区", "Ray tracing buffer allocation failed"))
+        gpu_commit()
+        return
+    }
+    let elapsed = os_time()
+    if camera_changed || non_detached_geometry { last_motion = elapsed }
+    let use_motion_target = motion_target.hdr != 0u && (camera_drag_button != 0 || (dragging_piece && detached_item == 0) || elapsed - last_motion < 0.12)
+    if tracing_motion != use_motion_target {
+        tracing_motion = use_motion_target
+        active_target = settled_target
+        if tracing_motion { active_target = motion_target }
+        reset_lighting()
+        static_depth_dirty = true
+    }
+    let limit = viewport_sample_limit
+    if tracing_motion { limit = motion_sample_limit }
+    let tracing = sample_count < limit
+    let geometry_uploaded = false
+    if tracing {
+        upload_room_geometry()
+        geometry_uploaded = true
+        let batch = viewport_sample_batch(sample_count)
+        if tracing_motion { batch = motion_sample_batch }
+        if sample_count == 0 {
+            // Fill the new view before presenting it. Only unchanged views refine in tiles.
+            loop sample_count == 0 { trace_samples(batch, cam.spread, cam.lens_shift) }
+        } else {
+            trace_samples(batch, cam.spread, cam.lens_shift)
+        }
+        if trace_row == 0 { upscale_lighting() }
+    }
+    let rendered_color = active_target.hdr
+    if upscaled_hdr != 0u { rendered_color = upscaled_hdr }
+    if save {
+        let folder = os_documents_dir("Floor Plan")
+        export_result = -1
+        if folder != "" && export_png(`{folder}/floor-plan.png`, rendered_color) {
+            export_result = 1
+        }
+        geometry_uploaded = false
+    }
+    if static_depth != 0u && static_depth_dirty && (selected.item != 0 || detached_item != 0) {
+        if !geometry_uploaded {
+            upload_room_geometry()
+            geometry_uploaded = true
+        }
+        dispatch_static_depth(cam.spread, cam.lens_shift)
+        static_depth_dirty = false
+    }
+
+    let geometry = selection_geometry(selected.item)
+    let outline_x = 0.0
+    let outline_z = 0.0
+    let extent_x = 0.0
+    let extent_z = 0.0
+    let angle = 0.0
+    let outline_face = 0
+    let outline_y = outline_height
+    let mask = 0
+    if cutaway { mask = camera_cut_mask(eye, current_room()) }
+    if furniture_selection(selected.item) {
+        let item = selected.item
+        outline_x = item_x[item]
+        outline_z = item_z[item]
+        extent_x = footprint_x[item] * 0.5 + outline_padding
+        extent_z = footprint_z[item] * 0.5 + outline_padding
+        angle = item_yaw[item]
+    } else if mounted_on_wall(selected.item) {
+        let item = selected.item
+        outline_face = mounting_wall(item)
+        let wall = room_wall(outline_face)
+        let mount = model_position(item)
+        outline_y = mount.y
+        extent_x = art_width * 0.5 + outline_padding
+        extent_z = art_height * 0.5 + outline_padding
+        if item == window_item {
+            outline_y = mount.y + window_height * 0.5
+            extent_x = window_half_span + outline_padding
+            extent_z = window_height * 0.5 + outline_padding
+        }
+        let plane_inset = 0.008
+        if item == window_item && dot3(sub3(eye, wall.origin), wall.inward) < 0.0 {
+            plane_inset = -wall_depth - 0.008
+        }
+        let center = wall_point(wall, mount_coordinate(item), outline_y, plane_inset)
+        outline_x = center.x
+        outline_z = center.z
+    }
+    let outline_cycles = elapsed / 0.85
+    let phase = (outline_cycles - floor(outline_cycles)) as f32
+    let root = [
+        rendered_color as f32, static_depth as f32, eye.x, eye.y, eye.z, yaw, pitch, cam.spread,
+        cam.lens_shift, geometry.item as f32, geometry.first as f32, geometry.end as f32,
+        geometry.lower.x, geometry.lower.y, geometry.lower.z, geometry.upper.x, geometry.upper.y, geometry.upper.z,
+        outline_x, outline_z, extent_x, extent_z, cos(angle as f64) as f32, sin(angle as f64) as f32,
+        phase, h as f32, mask as f32, group_count as f32,
+        selection_stripe_offset(elapsed), outline_face as f32, outline_y, (w as f32) / (h as f32),
+        conflicts.mask as f32, conflicts.lower.x, conflicts.lower.y, conflicts.lower.z,
+        conflicts.upper.x, conflicts.upper.y, conflicts.upper.z, detached_item as f32,
+        item_x[rug_item], item_z[rug_item], cos(item_yaw[rug_item] as f64) as f32, sin(item_yaw[rug_item] as f64) as f32,
+        art_wall as f32, art_center, art_y, window_wall as f32,
+    ]
+    // Compute normally uploads the geometry. At convergence or after PNG readback,
+    // the viewport highlights can be the first pass to need it in this frame slot.
+    if (geometry.end > geometry.first || conflicts.mask != 0) && !geometry_uploaded { upload_room_geometry() }
+    gpu_screen_pass_begin("present full-window path tracing", 1.0, 1.0, 1.0, 1.0)
+    gpu_set_viewport(0, 0, w, h)
+    gpu_set_scissor(0, 0, w, h)
+    gpu_set_shader(display_shader)
+    gpu_set_state(display_state)
+    gpu_set_root_data(root, 192)
+    gpu_set_storage_at(0, shape_gpu)
+    gpu_set_storage_at(1, group_gpu)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+    let notice = ""
+    if export_result < 0 { notice = translate("PNG 导出失败", "PNG export failed") }
+    if export_result > 0 { notice = translate("已保存到文稿中的 Floor Plan 文件夹", "Saved in Documents/Floor Plan") }
+    draw_editor(ui, layout, mx, my, cutaway, camera_drag_button != 0, sample_count, notice)
+    gpu_commit()
+}
+
+fn render_file() i32 {
+    let output = os_env("NS_ARG1")
+    if output == "" { output = "floor-plan.png" }
+    if substr(output, 0, 1) != "/" {
+        let caller = os_env("PWD")
+        if caller == "" {
+            print("Pass an absolute path for the image output.\n")
+            return 1
+        }
+        output = `{caller}/{output}`
+    }
+    let samples = 256
+    let width = 1000
+    let requested_samples = stof(os_env("NS_ARG2"))
+    let requested_width = stof(os_env("NS_ARG3"))
+    if requested_samples >= 1.0 && requested_samples <= 4096.0 { samples = requested_samples as i32 }
+    if requested_width >= 64.0 && requested_width <= 4096.0 { width = requested_width as i32 }
+    if os_env("NS_ARG4") == "closed" { cutaway = false }
+    // Preserve the offline renderer's original showcase framing.
+    yaw = -0.59
+    pitch = -0.54
+    zoom = 0.251
+    let offline_view = make_camera(eye, yaw, pitch, zoom)
+    eye = sub3(make_float3(0, 0.80, -0.12), mul3(offline_view.forward, 16.0))
+    if !gpu_request_default_device() || !init_renderer(false) || !resize_render_targets(width, width * 3 / 4, false) {
+        print("Could not initialize the GPU path tracer.\n")
+        return 1
+    }
+    loop sample_count < samples {
+        let before = sample_count
+        let batch = minimum(8.0, (samples - sample_count) as f32) as i32
+        upload_room_geometry()
+        trace_samples(batch, zoom, 0.0)
+        gpu_commit()
+        if sample_count != before && sample_count % 64 == 0 { print(`{sample_count}/{samples} samples\n`) }
+    }
+    let saved = export_png(output, active_target.hdr)
+    release_render_targets()
+    gpu_destroy_device()
+    if !saved {
+        print(`Could not write {output}\n`)
+        return 1
+    }
+    print(`Saved {output} ({width} × {width * 3 / 4}, {samples} spp)\n`)
+    return 0
+}
+
+fn main() i32 {
+    if os_env("NS_ARG0") == "--render" { return render_file() }
+    load_language()
+    let v = view_create(translate("房间委托", "Room Briefs"), 1360, 855)
+    view_set_app_name(v, "Room Briefs")
+    view_set_title(v, translate("房间委托", "Room Briefs"))
+    if !gpu_request_device(v) || !init_renderer(true) {
+        print("Could not initialize the GPU path tracer.\n")
+        view_close(v)
+        return 1
+    }
+    let ui = ui_renderer_create(v)
+    if !ui_load_font(ui, "res/font/allo/RoomBriefsLatin.json", "res/font/allo/RoomBriefsLatin.png") {
+        print("Could not load Allo from res/font/allo.\n")
+    }
+    if !ui_load_chinese_font(ui, "res/font/gensen.json", "res/font/gensen.webp") {
+        print("Could not load GenSen Rounded from res/font.\n")
+    }
+    v.on_frame({ frame in
+        draw_frame(frame, ui)
+    })
+    v.on_terminate({ frame in
+        gpu_wait_idle()
+        release_render_targets()
+        ui_renderer_destroy(ui)
+        gpu_destroy_device()
+    })
+    view_set_frame_per_second(v, 60)
+    view_run(v)
+    return 0
+}

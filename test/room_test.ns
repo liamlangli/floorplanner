@@ -1,0 +1,316 @@
+use std
+use simd
+use gpu
+use shader
+
+lit probe_count = 21
+
+fn cs_visibility_probe() void {
+    let index = shader_global_id_x()
+    if index >= probe_count { return }
+    let room = room_bounds { shader_root_f32(10), shader_root_f32(11), shader_root_f32(12), shader_root_f32(13), shader_root_f32(14), shader_root_f32(15), shader_root_f32(16), shader_root_f32(25) as i32 }
+    let front = ray { make_float3(-1.50, 2.25, 3.5), make_float3(0, 0, -1) }
+    let toward_front = ray { make_float3(0, 2.25, 1.5), make_float3(0, 0, 1) }
+    let old_window = ray { make_float3(-2, 1.95, -1.18), make_float3(-1, 0, 0) }
+    let moved_window = ray { make_float3(-2, 1.95, 1.35), make_float3(-1, 0, 0) }
+    let from_back = ray { make_float3(-1.50, 2.25, -4.5), make_float3(0, 0, 1) }
+    let from_left = ray { make_float3(-5, 0.5, 1.65), make_float3(1, 0, 0) }
+    let from_top = ray { make_float3(2.8, 6, 1.8), make_float3(0, -1, 0) }
+    let from_bottom = ray { make_float3(2.8, -6, 1.8), make_float3(0, 1, 0) }
+    let sofa_ray = ray { make_float3(0.80, 2.4, -0.45), make_float3(0, -1, 0) }
+
+    let h = intersect_scene(front, 100.0, camera_cut_mask(front.origin, room), false)
+    if index == 1 { h = intersect_scene(front, 100.0, 0, false) }
+    if index == 2 { h = intersect_scene(toward_front, 100.0, 0, false) }
+    if index == 3 { h = intersect_scene(toward_front, 100.0, 0, true) }
+    if index == 4 { h = intersect_scene(old_window, 100.0, 0, true) }
+    if index == 5 { h = intersect_scene(moved_window, 100.0, 0, true) }
+    if index == 6 { h = intersect_scene(from_back, 100.0, camera_cut_mask(from_back.origin, room), false) }
+    if index == 7 { h = intersect_scene(from_left, 100.0, camera_cut_mask(from_left.origin, room), false) }
+    if index == 8 { h = intersect_scene(from_top, 100.0, camera_cut_mask(from_top.origin, room), false) }
+    if index == 9 { h = intersect_scene(from_bottom, 100.0, camera_cut_mask(from_bottom.origin, room), false) }
+    if index == 10 { h = intersect_scene(sofa_ray, 100.0, 0, false) }
+    if index == 11 { h = intersect_scene(from_left, 100.0, 0, false) }
+
+    let value = h.distance
+    if index == 10 { value = h.finish as f32 }
+    if index >= 12 && index <= 14 {
+        let object = selected_geometry {
+            sofa_item, shader_root_f32(17) as i32, shader_root_f32(18) as i32,
+            make_float3(shader_root_f32(19), shader_root_f32(20), shader_root_f32(21)),
+            make_float3(shader_root_f32(22), shader_root_f32(23), shader_root_f32(24))
+        }
+        let sample_ray = ray { make_float3(0.80, 0.74, 3.5), make_float3(0, 0, -1) }
+        let hidden = 0
+        if index == 12 { sample_ray = sofa_ray }
+        if index == 14 { hidden = camera_cut_mask(sample_ray.origin, room) }
+        value = 0.0
+        let surface = selected_surface(sample_ray, object, hidden, shader_root_f32(8) as i32)
+        if surface.finish != 0 { value = 1.0 }
+    }
+    if index >= 15 && index <= 18 {
+        let wall = room_wall(room.window_face)
+        let toward = mul3(wall.inward, -1.0)
+        let aperture = wall_point(wall, room.window_center - 0.45, room.sill + 0.98, 0.7)
+        let opaque = wall_point(wall, room.window_center - 0.45, room.sill * 0.5, 0.7)
+        if index == 15 { value = intersect_scene(ray { aperture, toward }, 2.0, 0, false).distance }
+        if index == 16 { value = intersect_scene(ray { opaque, toward }, 2.0, 0, false).distance }
+        if index == 17 { value = window_pdf(aperture, toward, room) }
+        if index == 18 { value = window_pdf(aperture, wall.inward, room) }
+    }
+    if index >= 19 {
+        let unexcluded = intersect_scene(sofa_ray, 100.0, 0, false)
+        let skipped = intersect_scene_excluding(sofa_ray, 100.0, 0, false, shader_root_f32(8) as i32, false, sofa_item)
+        value = skipped.finish as f32
+        if index == 20 { value = skipped.distance - unexcluded.distance }
+    }
+    shader_buffer_store_f32(2, index, value)
+}
+
+fn test_probe(probe: u32) [f32] {
+    build_room()
+    let shape_bytes = (shape_count * shape_stride * 4) as u64
+    let group_bytes = (group_count * group_stride * 4) as u64
+    let shape_gpu = gpu_malloc(shape_bytes, GPU_MEM_SHARED, "test editable room shapes")
+    let group_gpu = gpu_malloc(group_bytes, GPU_MEM_SHARED, "test editable room bounds")
+    let readback = gpu_malloc((probe_count * 4) as u64, GPU_MEM_SHARED, "test room ray probe readback")
+    assert shape_gpu != 0ul && group_gpu != 0ul && readback != 0ul
+    gpu_write(shape_gpu, shapes, shape_bytes)
+    gpu_write(group_gpu, groups, group_bytes)
+    let args = [f32](28)
+    args[8] = group_count as f32
+    args[10] = room_left
+    args[11] = room_right
+    args[12] = room_back
+    args[13] = room_front
+    args[14] = window_center
+    args[15] = room_height
+    args[16] = window_sill
+    let selected_sofa = selection_geometry(sofa_item)
+    args[17] = selected_sofa.first as f32
+    args[18] = selected_sofa.end as f32
+    args[19] = selected_sofa.lower.x
+    args[20] = selected_sofa.lower.y
+    args[21] = selected_sofa.lower.z
+    args[22] = selected_sofa.upper.x
+    args[23] = selected_sofa.upper.y
+    args[24] = selected_sofa.upper.z
+    args[25] = window_wall as f32
+    gpu_set_shader(probe)
+    gpu_set_root_data(args, 112)
+    gpu_set_storage_at(0, shape_gpu)
+    gpu_set_storage_at(1, group_gpu)
+    gpu_set_storage_at(2, readback)
+    gpu_dispatch("verify edited geometry and cutaway ray visibility", probe_count, 1, 1)
+    gpu_commit()
+    gpu_wait_idle()
+    let result = [f32](probe_count)
+    assert gpu_read(readback, result, (probe_count * 4) as u64)
+    gpu_free(shape_gpu)
+    gpu_free(group_gpu)
+    gpu_free(readback)
+    return result
+}
+
+fn close_to(actual: f32, expected: f32) bool {
+    return abs(actual - expected) < 0.015
+}
+
+fn cs_read_depth() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let width = shader_root_f32(2) as i32
+    let height = shader_root_f32(3) as i32
+    if x >= width || y >= height { return }
+    shader_buffer_store_f32(0, y * width + x, shader_read_texture(x, y).x)
+}
+
+fn read_depth_texture(reader: u32, tex: u32, width: i32, height: i32) [f32] {
+    let count = width * height
+    let bytes = (count * 4) as u64
+    let readback = gpu_malloc(bytes, GPU_MEM_SHARED, "R16F static depth readback")
+    assert readback != 0ul
+    let root = [tex as f32, 0.0, width as f32, height as f32]
+    gpu_set_shader(reader)
+    gpu_set_root_data(root, 16)
+    gpu_set_storage_at(0, readback)
+    gpu_dispatch("readback R16F depth", width, height, 1)
+    gpu_commit()
+    gpu_wait_idle()
+    let data = [f32](count)
+    assert gpu_read(readback, data, bytes)
+    gpu_free(readback)
+    return data
+}
+
+fn verify_static_depth_cache() {
+    init_plan()
+    build_room()
+    let depth_shader = gpu_shader_compute(cs_static_depth).resource_id
+    let display_shader = gpu_shader_graphics(vs_display, fs_display).resource_id
+    let reader = gpu_shader_compute(cs_read_depth).resource_id
+    assert depth_shader != 0u && display_shader != 0u && reader != 0u
+
+    let width = 64
+    let height = 48
+    let shape_bytes = (shape_count * shape_stride * 4) as u64
+    let group_bytes = (group_count * group_stride * 4) as u64
+    let shape_gpu = gpu_malloc(shape_bytes, GPU_MEM_SHARED, "depth test room shapes")
+    let group_gpu = gpu_malloc(group_bytes, GPU_MEM_SHARED, "depth test room bounds")
+    assert shape_gpu != 0ul && group_gpu != 0ul
+    gpu_write(shape_gpu, shapes, shape_bytes)
+    gpu_write(group_gpu, groups, group_bytes)
+
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_WRITE) as u32
+    let depth_tex = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_R16F, usage, 1, GPU_TEXTURE_2D, "test f16 static depth")
+    assert depth_tex != 0u
+
+    let yaw = -0.65
+    let pitch = -0.41
+    let spread = 0.40
+    let orbit_center = make_float3(0.0, 0.80, -0.12)
+    let cam = make_camera(make_float3(0.0, 0.0, 0.0), yaw, pitch, spread)
+    let eye = sub3(orbit_center, mul3(cam.forward, 10.6))
+    let root = [
+        0.0, depth_tex as f32, width as f32, height as f32,
+        0.0, yaw, pitch, spread, group_count as f32, 1.0,
+        room_left, room_right, room_back, room_front, window_center, item_x[rug_item],
+        item_z[rug_item], art_center, 1.0, eye.x, eye.y, eye.z, room_height, window_sill, art_y,
+        cos(item_yaw[rug_item] as f64) as f32, sin(item_yaw[rug_item] as f64) as f32, 0.0,
+        window_wall as f32, art_wall as f32, 0.0, height as f32,
+        (width as f32) / (height as f32), 1.0, 0.0, 0.0
+    ]
+
+    gpu_set_shader(depth_shader)
+    gpu_set_root_data(root, 144)
+    gpu_set_storage_at(0, shape_gpu)
+    gpu_set_storage_at(1, group_gpu)
+    gpu_dispatch("test f16 static depth full", width, height, 1)
+    let depths_full = read_depth_texture(reader, depth_tex, width, height)
+
+    root[34] = sofa_item as f32
+    gpu_set_shader(depth_shader)
+    gpu_set_root_data(root, 144)
+    gpu_set_storage_at(0, shape_gpu)
+    gpu_set_storage_at(1, group_gpu)
+    gpu_dispatch("test f16 static depth detached", width, height, 1)
+    let depths_no_sofa = read_depth_texture(reader, depth_tex, width, height)
+
+    let revealed = 0
+    for i in 0 to width * height {
+        let d0 = depths_full[i]
+        let d1 = depths_no_sofa[i]
+        assert d0 == d0 && d0 > 0.0 && d0 <= 1000.5
+        assert d1 == d1 && d1 > 0.0 && d1 <= 1000.5
+        if d1 > d0 + 0.05 { revealed = revealed + 1 }
+    }
+    assert revealed >= 40
+
+    gpu_shader_destroy(depth_shader)
+    gpu_shader_destroy(display_shader)
+    gpu_shader_destroy(reader)
+    gpu_texture_destroy(depth_tex)
+    gpu_free(shape_gpu)
+    gpu_free(group_gpu)
+}
+
+fn main() {
+    init_plan()
+    let room = current_room()
+    let southeast = camera_cut_mask(make_float3(8, 8, 8), room)
+    let northwest = camera_cut_mask(make_float3(-8, 1, -8), room)
+    assert !visible_to_ray(front_wall, southeast) && !visible_to_ray(right_wall, southeast)
+    assert visible_to_ray(back_wall, southeast) && visible_to_ray(left_wall, southeast)
+    assert !visible_to_ray(left_wall, northwest) && !visible_to_ray(back_wall, northwest)
+    assert visible_to_ray(ceiling_cut, northwest) && !visible_to_ray(ceiling_cut, southeast)
+    assert !visible_to_ray(floor_cut, camera_cut_mask(make_float3(0, -8, 0), room))
+    assert visible_to_ray(0, southeast | northwest)
+    assert gpu_request_default_device()
+    let probe = gpu_shader_compute(cs_visibility_probe).resource_id
+    assert probe != 0u
+    let original = test_probe(probe)
+    assert close_to(original[0], 5.85) && close_to(original[1], 1.0)
+    assert close_to(original[2], 0.85) && close_to(original[3], 0.85)
+    assert original[4] == 100.0 && close_to(original[5], 1.0)
+    assert close_to(original[6], 6.85) && close_to(original[7], 8.0)
+    assert close_to(original[8], 5.995) && close_to(original[9], 8.85)
+    assert original[10] != linen as f32
+    assert close_to(original[11], 1.85)
+
+    assert !move_plan_item(left_wall, -3.65, 0.0)
+    assert !move_plan_item(front_wall, 0.0, 3.0)
+    assert move_plan_item(window_item, room_left, 1.20)
+    assert move_plan_item(sofa_item, 0.80, -0.45)
+    let edited = test_probe(probe)
+    assert close_to(edited[0], 5.85) && close_to(edited[1], 1.0)
+    assert close_to(edited[2], 0.85) && close_to(edited[3], 0.85)
+    assert close_to(edited[4], 1.0) && edited[5] == 100.0
+    assert close_to(edited[6], 6.85) && close_to(edited[11], 1.85)
+    assert edited[10] == linen as f32
+    assert edited[19] != linen as f32 && edited[20] > 0.02
+    assert original[12] == 0.0 && edited[12] == 1.0
+    assert edited[13] == 0.0 && edited[14] == 1.0
+
+    let sofa_grab = ray { make_float3(0.80, 2.4, -0.45), make_float3(0, -1, 0) }
+    assert drag_selected_hit(sofa_grab, 0, false).item == 0
+    assert drag_selected_hit(sofa_grab, table_item, false).item == 0
+    assert drag_selected_hit(sofa_grab, sofa_item, false).item == sofa_item
+    let window_grab = ray { make_float3(-2, 1.95, 1.35), make_float3(-1, 0, 0) }
+    assert drag_selected_hit(window_grab, window_item, false).item == window_item
+    let blocked_sofa = ray { make_float3(0.80, 0.74, 3.5), make_float3(0, 0, -1) }
+    assert drag_selected_hit(blocked_sofa, sofa_item, false).item == 0
+    assert drag_selected_hit(blocked_sofa, sofa_item, true).item == sofa_item
+    assert pick_scene(ray { make_float3(-2, 1.95, 1.35), make_float3(-1, 0, 0) }, false).item == window_item
+    assert pick_scene(ray { make_float3(0.80, 2.4, -0.45), make_float3(0, -1, 0) }, false).item == sofa_item
+    assert pick_scene(ray { make_float3(0, 1.25, 5.0), make_float3(0, 0, -1) }, false).item == front_wall
+    assert pick_scene(ray { make_float3(0, 1.25, 5.0), make_float3(0, 0, -1) }, true).item != front_wall
+    let center = make_float3(0, 0, 0)
+    let shifted = make_camera(make_float3(0, 4, 5), 0.0, -0.55, 0.40)
+    shifted.lens_shift = -0.42
+    let middle = pointer_ray(shifted, shifted.lens_shift, 0.0)
+    assert dot3(middle.direction, shifted.forward) > 0.9999
+    let overhead = make_camera(make_float3(0, 4, 5), 0.0, -0.55, 0.40)
+    let start = pointer_ray(overhead, 0.0, 0.0)
+    let next = pointer_ray(overhead, 0.35, 0.0)
+    let movement = drag_delta(overhead, start, next, center, make_float2(0.35, 0))
+    assert movement.x > 0.50 && abs(movement.y) < 0.0001
+    assert !apply_drag(ceiling_cut, make_float3(0, 3.50, 0))
+    assert close_to(room_height, 2.85)
+    assert apply_drag(window_item, make_float3(room_left, 1.00, window_center))
+    assert close_to(window_sill, 1.00)
+    assert close_to(window_center, room_front - window_half_span - window_margin)
+
+    assert !move_plan_item(back_wall, 0.0, 3.0)
+    assert close_to(room_front - room_back, 4.70)
+    assert window_center - window_half_span >= room_back
+    assert window_center + window_half_span <= room_front
+    assert item_z[sofa_item] - footprint_z[sofa_item] * 0.5 > room_back
+    let old_aperture = ray { make_float3(-2, 1.95, 1.35), make_float3(-1, 0, 0) }
+    for face in front_wall to left_wall + 1 {
+        if !is_room_wall(face) { continue }
+        let wall = room_wall(face)
+        let toward = mul3(wall.inward, -1.0)
+        let drag_ray = ray { make_float3(0, 1.85, 0), toward }
+        assert pick_mount_wall(drag_ray, true).item == face
+        let source = model_position(art_item)
+        drag_mount(art_item, art_wall, source, source, drag_ray, true)
+        assert art_wall == face
+        let art_hit = ray { wall_point(wall, art_center, art_y, 0.7), toward }
+        build_room()
+        assert pick_scene(art_hit, false).item == art_item
+        assert move_wall_mount(art_item, opposite_wall(face), 0.0, 1.85)
+
+        let previous = model_position(window_item)
+        assert drag_mount(window_item, window_wall, previous, previous, drag_ray, true)
+        assert window_wall == face
+        let relocated = test_probe(probe)
+        assert relocated[15] == 2.0 && close_to(relocated[16], 0.7)
+        assert relocated[17] > 0.10 && relocated[18] == 0.0
+        if face != left_wall {
+            assert pick_scene(old_aperture, false).item == left_wall
+        }
+    }
+    verify_static_depth_cache()
+    gpu_destroy_device()
+    print("Four wall mounts, relocated window lighting, cutaway, exclusion and f16 depth cache verified on Metal.\n")
+}

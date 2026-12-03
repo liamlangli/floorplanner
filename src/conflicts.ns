@@ -1,0 +1,165 @@
+use std
+use simd
+
+struct furniture_conflicts {
+    mask: i32,
+    lower: float3,
+    upper: float3
+}
+
+let conflicts = furniture_conflicts { 0, float3 { 0, 0, 0 }, float3 { 0, 0, 0 } }
+
+fn solid_furnishing(item: i32) bool {
+    // Rugs are intentional floor coverings. A model's attached props share its item ID.
+    return edit_allowed(item) && item != rug_item
+}
+
+fn shape_support(object: primitive, direction: float3) float3 {
+    let local = rotate_y(direction, object.cosine, -object.sine)
+    let extent = object.extent
+    // Ignore surface contact and sub-millimetre penetrations.
+    let margin = 0.0005
+    let point = make_float3(0, 0, 0)
+    if object.bevel < 0.0 {
+        let radii = sub3(extent, make_float3(margin, margin, margin))
+        point = hadamard3(radii, normalize3(hadamard3(radii, local)))
+    } else {
+        let cut = maximum(margin, object.bevel)
+        let core = sub3(extent, make_float3(cut, cut, cut))
+        point = make_float3(signed_extent(local.x, core.x), signed_extent(local.y, core.y), signed_extent(local.z, core.z))
+        point = add3(point, mul3(local, cut - margin))
+    }
+    return add3(object.center, rotate_y(point, object.cosine, object.sine))
+}
+
+fn signed_extent(direction: f32, extent: f32) f32 {
+    if direction < 0.0 { return -extent }
+    return extent
+}
+
+fn minkowski_support(a: primitive, b: primitive, direction: float3) float3 {
+    let axis = normalize3(direction)
+    return sub3(shape_support(a, axis), shape_support(b, mul3(axis, -1.0)))
+}
+
+struct gjk_simplex {
+    a: float3,
+    b: float3,
+    c: float3,
+    direction: float3,
+    count: i32
+}
+
+fn gjk_segment(a: float3, b: float3) gjk_simplex {
+    let ab = sub3(b, a)
+    let toward = mul3(a, -1.0)
+    let length_squared = dot3(ab, ab)
+    let along = dot3(ab, toward)
+    if along <= 0.0 { return gjk_simplex { a, a, a, toward, 1 } }
+    if along >= length_squared { return gjk_simplex { b, b, b, mul3(b, -1.0), 1 } }
+    let perpendicular = sub3(toward, mul3(ab, along / length_squared))
+    return gjk_simplex { a, b, b, perpendicular, 2 }
+}
+
+fn gjk_triangle(a: float3, b: float3, c: float3) gjk_simplex {
+    let toward = mul3(a, -1.0)
+    let ab = sub3(b, a)
+    let ac = sub3(c, a)
+    let normal = cross3(ab, ac)
+    let area_squared = dot3(normal, normal)
+    if area_squared >= 0.000000000001 {
+        let out_ab = dot3(cross3(ab, normal), toward)
+        let out_ac = dot3(cross3(normal, ac), toward)
+        let out_bc = dot3(cross3(sub3(c, b), normal), mul3(b, -1.0))
+        if out_ab <= 0.0 && out_ac <= 0.0 && out_bc <= 0.0 {
+            let direction = mul3(normal, dot3(toward, normal) / area_squared)
+            return gjk_simplex { a, b, c, direction, 3 }
+        }
+    }
+    let closest = closer_simplex(gjk_segment(a, b), gjk_segment(b, c))
+    return closer_simplex(closest, gjk_segment(c, a))
+}
+
+fn closer_simplex(a: gjk_simplex, b: gjk_simplex) gjk_simplex {
+    if dot3(a.direction, a.direction) <= dot3(b.direction, b.direction) { return a }
+    return b
+}
+
+fn outside_tetrahedron_face(a: float3, b: float3, c: float3, inside: float3) bool {
+    let normal = cross3(sub3(b, a), sub3(c, a))
+    let direction = 1.0
+    if dot3(normal, sub3(inside, a)) > 0.0 { direction = -1.0 }
+    return dot3(normal, a) * direction < 0.0
+}
+
+fn primitives_overlap(a: primitive, b: primitive) bool {
+    let direction = sub3(b.center, a.center)
+    if dot3(direction, direction) < 0.000000000001 { direction = make_float3(1, 0, 0) }
+    let first = minkowski_support(a, b, direction)
+    let simplex = gjk_simplex { first, first, first, mul3(first, -1.0), 1 }
+    for step in 0 to 32 {
+        if dot3(simplex.direction, simplex.direction) < 0.000000000001 { return true }
+        let next = minkowski_support(a, b, simplex.direction)
+        if dot3(next, simplex.direction) <= 0.0 { return false }
+        if simplex.count == 1 {
+            simplex = gjk_segment(next, simplex.a)
+        } else if simplex.count == 2 {
+            simplex = gjk_triangle(next, simplex.a, simplex.b)
+        } else {
+            let far = make_float3(100, 100, 100)
+            let closest = gjk_simplex { next, next, next, far, 0 }
+            if outside_tetrahedron_face(next, simplex.a, simplex.b, simplex.c) {
+                closest = closer_simplex(closest, gjk_triangle(next, simplex.a, simplex.b))
+            }
+            if outside_tetrahedron_face(next, simplex.b, simplex.c, simplex.a) {
+                closest = closer_simplex(closest, gjk_triangle(next, simplex.b, simplex.c))
+            }
+            if outside_tetrahedron_face(next, simplex.c, simplex.a, simplex.b) {
+                closest = closer_simplex(closest, gjk_triangle(next, simplex.c, simplex.a))
+            }
+            if outside_tetrahedron_face(simplex.a, simplex.b, simplex.c, next) {
+                closest = closer_simplex(closest, gjk_triangle(simplex.a, simplex.b, simplex.c))
+            }
+            if closest.count == 0 { return true }
+            simplex = closest
+        }
+    }
+    return false
+}
+
+fn primitive_world_extent(object: primitive) float3 {
+    let c = abs(object.cosine)
+    let s = abs(object.sine)
+    let e = object.extent
+    return make_float3(c * e.x + s * e.z, e.y, s * e.x + c * e.z)
+}
+
+fn update_furniture_conflicts() {
+    let mask = 0
+    for first in 0 to shape_count {
+        let a_item = shapes[first * shape_stride + 11] as i32
+        if !solid_furnishing(a_item) { continue }
+        let a = cpu_primitive(first * shape_stride)
+        let a_extent = primitive_world_extent(a)
+        for second in first + 1 to shape_count {
+            let b_item = shapes[second * shape_stride + 11] as i32
+            if a_item == b_item || !solid_furnishing(b_item) { continue }
+            let pair = face_bit(a_item) | face_bit(b_item)
+            if (mask & pair) == pair { continue }
+            let b = cpu_primitive(second * shape_stride)
+            let span = add3(a_extent, primitive_world_extent(b))
+            let distance = vabs(sub3(a.center, b.center))
+            if distance.x >= span.x || distance.y >= span.y || distance.z >= span.z { continue }
+            if primitives_overlap(a, b) { mask = mask | pair }
+        }
+    }
+    let lo = make_float3(100, 100, 100)
+    let hi = make_float3(-100, -100, -100)
+    for item in window_item to item_total {
+        if (mask & face_bit(item)) == 0 { continue }
+        let geometry = selection_geometry(item)
+        lo = make_float3(minimum(lo.x, geometry.lower.x), minimum(lo.y, geometry.lower.y), minimum(lo.z, geometry.lower.z))
+        hi = make_float3(maximum(hi.x, geometry.upper.x), maximum(hi.y, geometry.upper.y), maximum(hi.z, geometry.upper.z))
+    }
+    conflicts = furniture_conflicts { mask, lo, hi }
+}

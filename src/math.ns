@@ -1,0 +1,98 @@
+use std
+use simd
+
+fn make_float2(x: f32, y: f32) float2 {
+    return float2 { x: x, y: y }
+}
+
+fn make_float3(x: f32, y: f32, z: f32) float3 {
+    return float3 { x: x, y: y, z: z }
+}
+
+fn add3(a: float3, b: float3) float3 {
+    return make_float3(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+fn sub3(a: float3, b: float3) float3 {
+    return make_float3(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+fn mul3(value: float3, scale: f32) float3 {
+    return make_float3(value.x * scale, value.y * scale, value.z * scale)
+}
+
+fn hadamard3(a: float3, b: float3) float3 {
+    return make_float3(a.x * b.x, a.y * b.y, a.z * b.z)
+}
+
+fn dot3(a: float3, b: float3) f32 {
+    return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn cross3(a: float3, b: float3) float3 {
+    return make_float3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+fn normalize3(value: float3) float3 {
+    let inverse_length = 1.0 / (sqrt(dot3(value, value) as f64) as f32)
+    return mul3(value, inverse_length)
+}
+
+fn minimum(a: f32, b: f32) f32 {
+    if a < b { return a }
+    return b
+}
+
+fn maximum(a: f32, b: f32) f32 {
+    if a > b { return a }
+    return b
+}
+
+fn max3(value: float3) f32 {
+    return maximum(value.x, maximum(value.y, value.z))
+}
+
+fn clamp_unit(value: f32) f32 {
+    return maximum(0.0, minimum(1.0, value))
+}
+
+fn power_heuristic(pdf_a: f32, pdf_b: f32) f32 {
+    let a2 = pdf_a * pdf_a
+    let b2 = pdf_b * pdf_b
+    return a2 / maximum(a2 + b2, 0.000001)
+}
+
+fn vabs(v: float3) float3 {
+    return make_float3(abs(v.x), abs(v.y), abs(v.z))
+}
+
+fn axis_max(v: float3, lower: f32) float3 {
+    return make_float3(maximum(v.x, lower), maximum(v.y, lower), maximum(v.z, lower))
+}
+
+fn rotate_y(v: float3, c: f32, s: f32) float3 {
+    return make_float3(c * v.x - s * v.z, v.y, s * v.x + c * v.z)
+}
+
+fn fraction(v: f32) f32 {
+    return v - (floor(v as f64) as f32)
+}
+
+fn blend(a: f32, b: f32, t: f32) f32 {
+    return a + (b - a) * t
+}
+
+fn smooth_unit(t: f32) f32 {
+    let u = clamp_unit(t)
+    return u * u * (3.0 - 2.0 * u)
+}
+
+fn random_bits(seed: u32) u32 {
+    let bits = seed * 747796405u + 2891336453u
+    let word = ((bits >> ((bits >> 28u) + 4u)) ^ bits) * 277803737u
+    return (word >> 22u) ^ word
+}
+
+fn random(seed: u32) f32 {
+    return (random_bits(seed) >> 8u) as f32 / 16777216.0
+}

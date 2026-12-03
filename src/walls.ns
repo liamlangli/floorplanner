@@ -1,0 +1,40 @@
+use simd
+
+struct wall_frame {
+    origin: float3,
+    tangent: float3,
+    inward: float3,
+    low: f32,
+    high: f32,
+    yaw: f32,
+    winding: f32
+}
+
+fn room_wall(face: i32) wall_frame {
+    if face == left_wall {
+        return wall_frame { make_float3(room_left, 0, 0), make_float3(0, 0, 1), make_float3(1, 0, 0), room_back, room_front, 1.57079633, -1.0 }
+    }
+    if face == right_wall {
+        return wall_frame { make_float3(room_right, 0, 0), make_float3(0, 0, 1), make_float3(-1, 0, 0), room_back, room_front, 1.57079633, 1.0 }
+    }
+    if face == back_wall {
+        return wall_frame { make_float3(0, 0, room_back), make_float3(1, 0, 0), make_float3(0, 0, 1), room_left, room_right, 0.0, 1.0 }
+    }
+    return wall_frame { make_float3(0, 0, room_front), make_float3(1, 0, 0), make_float3(0, 0, -1), room_left, room_right, 0.0, -1.0 }
+}
+
+fn wall_point(wall: wall_frame, u: f32, y: f32, inset: f32) float3 {
+    let p = add3(wall.origin, add3(mul3(wall.tangent, u), mul3(wall.inward, inset)))
+    return make_float3(p.x, y, p.z)
+}
+
+fn is_room_wall(face: i32) bool {
+    return face == left_wall || face == right_wall || face == back_wall || face == front_wall
+}
+
+fn opposite_wall(face: i32) i32 {
+    if face == left_wall { return right_wall }
+    if face == right_wall { return left_wall }
+    if face == back_wall { return front_wall }
+    return back_wall
+}

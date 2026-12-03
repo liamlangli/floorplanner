@@ -1,0 +1,401 @@
+use std
+use simd
+use ui
+use view
+
+lit ink = 0xff392b38u
+lit muted_ink = 0xff6b5e6du
+lit card_white = 0xfffcfeffu
+lit soft_shadow = 0x20332637u
+lit paper_edge = 0xffece5efu
+lit lavender = 0xffffe9f2u
+lit lavender_ink = 0xff813d75u
+lit mint = 0xffdef6e6u
+lit mint_ink = 0xff48672du
+lit peach = 0xffdee9ffu
+lit conflict_ink = 0xff3a3ac4u
+
+struct workspace_layout {
+    preview: ui_rect,
+    brand: ui_rect,
+    toolbar: ui_rect,
+    brief: ui_rect,
+    previous_button: ui_rect,
+    restart_button: ui_rect,
+    next_button: ui_rect,
+    cut_button: ui_rect,
+    reset_button: ui_rect,
+    save_button: ui_rect,
+    brief_button: ui_rect,
+    settings_button: ui_rect,
+    settings_menu: ui_rect,
+    chinese_option: ui_rect,
+    english_option: ui_rect,
+    status: ui_rect,
+    samples: ui_rect,
+    has_brief: bool
+}
+
+let show_brief = true
+let settings_open = false
+let brief_scroll: f64 = 0.0
+let brief_scroll_limit: f64 = 0.0
+
+let selected = selection { 0, float3 { 0, 0, 0 } }
+let dragging_piece = false
+let grab_ray = ray { float3 { 0, 0, 0 }, float3 { 0, 0, -1 } }
+let grab_screen = float2 { 0, 0 }
+let scene_press_pending = false
+let scene_press_origin = float2 { 0, 0 }
+let grab_wall = 0
+let grab_point = float3 { 0, 0, 0 }
+let grab_original = float3 { 0, 0, 0 }
+
+fn editor_layout(width: f64, height: f64) workspace_layout {
+    let preview = ui_rect { 0.0, 0.0, width, height }
+    let brand_width: f64 = 202.0
+    if chinese_ui { brand_width = 160.0 }
+    if width < 705.0 { brand_width = 46.0 }
+    let brand = ui_rect { 18.0, 16.0, brand_width, 48.0 }
+    let toolbar_width: f64 = 448.0
+    if width < 545.0 { toolbar_width = minimum(367.0, (width - 90.0) as f32) as f64 }
+    let toolbar = ui_rect { width - toolbar_width - 18.0, 16.0, toolbar_width, 48.0 }
+    let part = (toolbar.w - 16.0) * 0.20
+    let cut = ui_rect { toolbar.x + 8.0, 22.0, part - 4.0, 36.0 }
+    let reset = ui_rect { cut.x + part, cut.y, cut.w, cut.h }
+    let save = ui_rect { reset.x + part, cut.y, cut.w, cut.h }
+    let brief_toggle = ui_rect { save.x + part, cut.y, cut.w, cut.h }
+    let settings = ui_rect { brief_toggle.x + part, cut.y, cut.w, cut.h }
+    if width < 385.0 {
+        let compact_part = (toolbar.w - 12.0) * 0.5
+        cut.w = compact_part - 4.0
+        cut.x = toolbar.x + 6.0
+        reset = ui_rect { 0, 0, 0, 0 }
+        save = reset
+        brief_toggle = reset
+        settings.x = cut.x + compact_part
+        settings.w = cut.w
+    }
+    let menu_width = minimum(218.0, (width - 36.0) as f32) as f64
+    let menu = ui_rect { width - menu_width - 18.0, 73.0, menu_width, 137.0 }
+    let zh_option = ui_rect { menu.x + 12.0, menu.y + 43.0, menu.w - 24.0, 37.0 }
+    let en_option = ui_rect { zh_option.x, menu.y + 86.0, zh_option.w, zh_option.h }
+
+    let brief_width = between((width * 0.265) as f32, 290.0, 354.0) as f64
+    let has_brief = show_brief && width >= 385.0 && height >= 480.0
+    let brief_h = 342.0 + (level_requests(level_index).size - 2) as f64 * 43.0
+    let brief = ui_rect { width - brief_width - 18.0, 82.0, brief_width, minimum(brief_h as f32, (height - 143.0) as f32) as f64 }
+    let button_y = brief.y + brief.h - 49.0
+    let previous = ui_rect { brief.x + 16.0, button_y, 70.0, 34.0 }
+    let restart = ui_rect { brief.x + 93.0, button_y, 70.0, 34.0 }
+    let next = ui_rect { brief.x + 170.0, button_y, brief.w - 186.0, 34.0 }
+    let status_w = between((width - 154.0) as f32, 0.0, 535.0) as f64
+    let status = ui_rect { 18.0, height - 55.0, status_w, 37.0 }
+    let samples = ui_rect { width - 104.0, status.y, 86.0, status.h }
+    return workspace_layout { preview, brand, toolbar, brief, previous, restart, next, cut, reset, save, brief_toggle, settings, menu, zh_option, en_option, status, samples, has_brief }
+}
+
+fn in_rect(r: ui_rect, x: f64, y: f64) bool {
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+fn over_hud(layout: workspace_layout, x: f64, y: f64) bool {
+    if in_rect(layout.brand, x, y) || in_rect(layout.toolbar, x, y) { return true }
+    if layout.has_brief && in_rect(layout.brief, x, y) { return true }
+    if settings_open && in_rect(layout.settings_menu, x, y) { return true }
+    return (layout.status.w >= 210.0 && in_rect(layout.status, x, y)) || in_rect(layout.samples, x, y)
+}
+
+fn item_name(item: i32) str {
+    if item == front_wall { return translate("前墙", "Front wall") }
+    if item == right_wall { return translate("右墙", "Right wall") }
+    if item == back_wall { return translate("后墙", "Back wall") }
+    if item == left_wall { return translate("窗户所在的墙", "Window wall") }
+    if item == ceiling_cut { return translate("天花板", "Ceiling") }
+    if item == window_item { return translate("窗户", "Window") }
+    if item == sofa_item { return translate("沙发", "Sofa") }
+    if item == table_item { return translate("茶几", "Coffee table") }
+    if item == chair_item { return translate("扶手椅", "Armchair") }
+    if item == console_item { return translate("边柜", "Sideboard") }
+    if item == plant_item { return translate("盆栽", "Plant") }
+    if item == rug_item { return translate("地毯", "Rug") }
+    if item == art_item { return translate("挂画", "Wall art") }
+    return ""
+}
+
+fn scene_screen(preview: ui_rect, mx: f64, my: f64) float2 {
+    return make_float2(((2.0 * (mx - preview.x) - preview.w) / preview.h) as f32, (1.0 - 2.0 * (my - preview.y) / preview.h) as f32)
+}
+
+fn furniture_selection(item: i32) bool {
+    return item >= sofa_item && item <= rug_item
+}
+
+fn detachable_item(item: i32) bool {
+    return furniture_selection(item) || item == art_item
+}
+
+fn within_click_radius(origin: float2, point: float2) bool {
+    let dx = point.x - origin.x
+    let dy = point.y - origin.y
+    return dx * dx + dy * dy <= 25.0
+}
+
+fn pointer_crossed_radius(v: ref view, ui: ref ui_renderer, origin: float2, current: float2) bool {
+    if !within_click_radius(origin, current) { return true }
+    let tracking = !v.mouse_pressed
+    let crossed = false
+    for i in 0 to view_input_count(v) {
+        let event = view_input_at(v, i)
+        if event.device != VIEW_INPUT_DEVICE_MOUSE { continue }
+        if event.phase == VIEW_INPUT_PHASE_BEGAN {
+            tracking = true
+            crossed = false
+        } else if tracking && event.phase == VIEW_INPUT_PHASE_MOVED {
+            let p = make_float2(ui_content_x(ui, event.x) as f32, ui_content_y(ui, event.y) as f32)
+            if !within_click_radius(origin, p) { crossed = true }
+        } else if event.phase == VIEW_INPUT_PHASE_ENDED {
+            tracking = false
+        }
+    }
+    return crossed
+}
+
+// Returns true when the gesture should become a camera orbit.
+fn update_scene_gesture(v: ref view, ui: ref ui_renderer, preview: ui_rect, cam: camera, cutaway: bool, press: float2, current: float2, press_on_scene: bool, release_on_scene: bool) bool {
+    if v.mouse_right_down || v.mouse_right_pressed {
+        scene_press_pending = false
+        return false
+    }
+    if v.mouse_pressed {
+        scene_press_pending = press_on_scene
+        if scene_press_pending { scene_press_origin = press }
+    }
+    if !scene_press_pending { return false }
+
+    if pointer_crossed_radius(v, ui, scene_press_origin, current) {
+        scene_press_pending = false
+        let origin_screen = scene_screen(preview, scene_press_origin.x as f64, scene_press_origin.y as f64)
+        let origin_ray = pointer_ray(cam, origin_screen.x, origin_screen.y)
+        let grabbed = drag_selected_hit(origin_ray, selected.item, cutaway)
+        if grabbed.item == 0 { return true }
+        dragging_piece = true
+        grab_point = grabbed.point
+        grab_original = model_position(grabbed.item)
+        if mounted_on_wall(grabbed.item) { grab_wall = mounting_wall(grabbed.item) }
+        grab_ray = origin_ray
+        grab_screen = origin_screen
+    } else if v.mouse_released {
+        scene_press_pending = false
+        if release_on_scene {
+            let released_screen = scene_screen(preview, current.x as f64, current.y as f64)
+            let released_ray = pointer_ray(cam, released_screen.x, released_screen.y)
+            selected = pick_scene(released_ray, cutaway)
+            if !edit_allowed(selected.item) { selected.item = 0 }
+        }
+    } else if !v.mouse_down {
+        scene_press_pending = false
+    }
+    return false
+}
+
+fn update_piece_drag(v: ref view, preview: ui_rect, cam: camera, current: float2, cutaway: bool) bool {
+    if !dragging_piece { return false }
+    let changed = false
+    if v.mouse_down || v.mouse_released {
+        let screen = scene_screen(preview, current.x as f64, current.y as f64)
+        let pointer = pointer_ray(cam, screen.x, screen.y)
+        let delta = make_float2(screen.x - grab_screen.x, screen.y - grab_screen.y)
+        if mounted_on_wall(selected.item) {
+            changed = drag_mount(selected.item, grab_wall, grab_original, grab_point, pointer, cutaway)
+        } else {
+            let movement = drag_delta(cam, grab_ray, pointer, grab_point, delta)
+            changed = apply_drag(selected.item, add3(grab_original, movement))
+        }
+    }
+    if !v.mouse_down { dragging_piece = false }
+    return changed
+}
+
+fn floating_card(r: ref ui_renderer, rect: ui_rect, radius: f64) {
+    ui_fill_round_rect(r, rect.x - 1.0, rect.y + 4.0, rect.w + 2.0, rect.h + 1.0, radius + 2.0, soft_shadow, 6.0)
+    ui_fill_round_rect(r, rect.x, rect.y, rect.w, rect.h, radius, card_white, 1.0)
+    ui_stroke_round_rect(r, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, radius - 0.5, 1.0, paper_edge, 0.7)
+}
+
+fn editor_button(r: ref ui_renderer, rect: ui_rect, label: str, active: bool, hovered: bool) {
+    if rect.w < 24.0 { return }
+    let fill = 0xfff6f1f6u
+    let color = ink
+    if active {
+        fill = lavender
+        color = lavender_ink
+    }
+    if hovered {
+        fill = 0xffefdcffu
+        color = lavender_ink
+    }
+    ui_fill_round_rect(r, rect.x, rect.y, rect.w, rect.h, rect.h * 0.5, fill, 0.8)
+    let size: f64 = 15.0
+    if rect.w < 62.0 { size = 12.0 }
+    let w = ui_text_width(r, label, size, interface_face())
+    let y = ui_text_v_center_y(r, rect.y, rect.h, size, interface_face())
+    ui_draw_text(r, rect.x + (rect.w - w) * 0.5, y, label, size, color, interface_face())
+}
+
+fn draw_brand(r: ref ui_renderer, rect: ui_rect) {
+    floating_card(r, rect, 23.0)
+    let x = rect.x + 7.0
+    let y = rect.y + 8.0
+    ui_fill_round_rect(r, x, y, 32.0, 32.0, 13.0, peach, 0.75)
+    ui_fill_round_rect(r, x + 9.0, y + 14.0, 14.0, 11.0, 3.0, lavender_ink, 0.9)
+    ui_stroke_line(r, x + 7.0, y + 15.0, x + 16.0, y + 8.0, 2.5, lavender_ink, 0.75)
+    ui_stroke_line(r, x + 16.0, y + 8.0, x + 25.0, y + 15.0, 2.5, lavender_ink, 0.75)
+    ui_fill_round_rect(r, x + 14.0, y + 19.0, 4.0, 6.0, 1.5, peach, 0.65)
+    if rect.w > 100.0 {
+        let label_y = ui_text_v_center_y(r, rect.y, rect.h, 26.0, interface_face())
+        ui_draw_text(r, rect.x + 47.0, label_y, translate("房间委托", "Room Briefs"), 26.0, ink, interface_face())
+    }
+}
+
+fn draw_brief(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64) {
+    let panel = layout.brief
+    let x = panel.x + 20.0
+    let w = panel.w - 40.0
+    let level = level_index
+    let requests = level_requests(level)
+    let done = requests_met(level)
+    let blocked = conflicts.mask != 0
+    let solved = done == requests.size && !blocked && !dragging_piece
+    floating_card(r, panel, 25.0)
+    let marker = translate(`第 {level + 1} 关 / 共 {level_total} 关`, `PUZZLE {level + 1} / {level_total}`)
+    let marker_w = ui_text_width(r, marker, 12.0, interface_face())
+    ui_fill_round_rect(r, x, panel.y + 17.0, marker_w + 20.0, 23.0, 11.5, lavender, 0.8)
+    let marker_y = ui_text_v_center_y(r, panel.y + 17.0, 23.0, 12.0, interface_face())
+    ui_draw_text(r, x + 10.0, marker_y, marker, 12.0, lavender_ink, interface_face())
+    ui_draw_text(r, x, panel.y + 47.0, level_title(level), 29.0, ink, interface_face())
+    let description_h = ui_draw_text_wrapped(r, x, panel.y + 86.0, w, level_brief(level), 15.0, muted_ink, interface_face())
+    let progress_y = panel.y + 96.0 + description_h
+    ui_draw_text(r, x, progress_y, translate(`已满足 {done} / {requests.size} 项要求`, `{done} / {requests.size} requests met`), 14.0, mint_ink, interface_face())
+    ui_fill_round_rect(r, x, progress_y + 23.0, w, 7.0, 3.5, mint, 0.8)
+    if done > 0 {
+        ui_fill_round_rect(r, x, progress_y + 23.0, w * (done as f64) / (requests.size as f64), 7.0, 3.5, 0xff9dca87u, 0.8)
+    }
+
+    let content_top = progress_y + 44.0
+    let stop_y = layout.previous_button.y - 31.0
+    let y = content_top - brief_scroll
+    let last_owner = ""
+    ui_push_clip(r, x, content_top, w, stop_y - content_top)
+    for i in 0 to requests.size {
+        let task = requests[i]
+        if task.owner != last_owner {
+            ui_draw_text(r, x, y, task.owner, 19.0, ink, interface_face())
+            y = y + 28.0
+            last_owner = task.owner
+        }
+        let met = request_met(task.rule)
+        let color = muted_ink
+        let bubble = lavender
+        if met {
+            color = mint_ink
+            bubble = mint
+        }
+        ui_fill_circle(r, x + 8.0, y + 8.0, 8.0, bubble, 0.8)
+        if met {
+            ui_stroke_line(r, x + 4.5, y + 8.0, x + 7.0, y + 10.5, 1.7, mint_ink, 0.65)
+            ui_stroke_line(r, x + 7.0, y + 10.5, x + 12.0, y + 5.0, 1.7, mint_ink, 0.65)
+        }
+        let row = ui_draw_text_wrapped(r, x + 23.0, y, w - 23.0, request_text(task.rule), 14.0, color, interface_face())
+        y = y + row + 9.0
+    }
+    ui_pop_clip(r)
+    brief_scroll_limit = maximum(0.0, (y + brief_scroll - stop_y) as f32) as f64
+    if brief_scroll > brief_scroll_limit { brief_scroll = brief_scroll_limit }
+
+    let message = translate("房间尺寸固定  /  6.00 x 4.70 x 2.85 米", "Fixed room  /  6.00 x 4.70 x 2.85 m")
+    let message_color = muted_ink
+    if solved { message = translate("委托完成！", "Brief complete!") }
+    if solved && level == level_total - 1 { message = translate("全部委托完成！", "All briefs complete!") }
+    if blocked {
+        message = translate("家具发生重叠，请移开红线标记的物件", "Move the striped items apart to finish.")
+        message_color = conflict_ink
+    }
+    ui_draw_text(r, x, layout.previous_button.y - 22.0, message, 12.0, message_color, interface_face())
+    if level > 0 {
+        editor_button(r, layout.previous_button, translate("上一关", "Previous"), false, in_rect(layout.previous_button, mx, my))
+    }
+    editor_button(r, layout.restart_button, translate("重玩本关", "Restart"), false, in_rect(layout.restart_button, mx, my))
+    if level < furthest_level && !blocked {
+        editor_button(r, layout.next_button, translate("下一关", "Next puzzle"), true, in_rect(layout.next_button, mx, my))
+    }
+}
+
+fn draw_language_choice(r: ref ui_renderer, rect: ui_rect, label: str, face: i32, chosen: bool, hovered: bool) {
+    if chosen || hovered {
+        let fill = 0xfff6f1f6u
+        if chosen { fill = lavender }
+        ui_fill_round_rect(r, rect.x, rect.y, rect.w, rect.h, 13.0, fill, 0.8)
+    }
+    let y = ui_text_v_center_y(r, rect.y, rect.h, 15.0, face)
+    ui_draw_text(r, rect.x + 12.0, y, label, 15.0, ink, face)
+    let dot_x = rect.x + rect.w - 18.0
+    let dot_y = rect.y + rect.h * 0.5
+    ui_stroke_circle(r, dot_x, dot_y, 6.0, 1.3, lavender_ink, 0.7)
+    if chosen { ui_fill_circle(r, dot_x, dot_y, 3.4, lavender_ink, 0.7) }
+}
+
+fn draw_settings(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64) {
+    floating_card(r, layout.settings_menu, 21.0)
+    ui_draw_text(r, layout.settings_menu.x + 17.0, layout.settings_menu.y + 15.0, translate("界面语言", "Language"), 17.0, ink, interface_face())
+    draw_language_choice(r, layout.chinese_option, "简体中文", UI_FONT_ZH, chinese_ui, in_rect(layout.chinese_option, mx, my))
+    draw_language_choice(r, layout.english_option, "English", UI_FONT_MAIN, !chinese_ui, in_rect(layout.english_option, mx, my))
+}
+
+fn draw_editor(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64, is_cutaway: bool, orbiting: bool, spp: i32, notice: str) {
+    ui_begin_frame(r)
+    draw_brand(r, layout.brand)
+    floating_card(r, layout.toolbar, 23.0)
+    editor_button(r, layout.cut_button, translate("剖视", "Cutaway"), is_cutaway, in_rect(layout.cut_button, mx, my))
+    editor_button(r, layout.reset_button, translate("重置视角", "Reset view"), false, in_rect(layout.reset_button, mx, my))
+    editor_button(r, layout.save_button, translate("导出 PNG", "Save PNG"), false, in_rect(layout.save_button, mx, my))
+    editor_button(r, layout.brief_button, translate("委托", "Brief"), layout.has_brief, in_rect(layout.brief_button, mx, my))
+    editor_button(r, layout.settings_button, translate("设置", "Settings"), settings_open, in_rect(layout.settings_button, mx, my))
+    if layout.has_brief { draw_brief(r, layout, mx, my) }
+
+    let status = translate("左键拖空白处环绕  /  右键拖拽水平平移  /  滚轮缩放", "Drag empty space to orbit  /  Right-drag to pan horizontally  /  Scroll to zoom")
+    if selected.item != 0 && !orbiting {
+        status = translate(`{item_name(selected.item)}  /  直接拖动调整`, `{item_name(selected.item)}  /  Drag the model`)
+        if mounted_on_wall(selected.item) {
+            status = translate(`{item_name(selected.item)}  /  拖过墙角可换墙`, `{item_name(selected.item)}  /  Drag across a corner to change walls`)
+        }
+        if selected.item >= sofa_item && selected.item < art_item {
+            status = translate(`{item_name(selected.item)}  /  直接拖动  /  按 Q 或 E 旋转`, `{item_name(selected.item)}  /  Drag the model  /  Q or E to turn`)
+        }
+    }
+    let status_color = muted_ink
+    if !layout.has_brief && conflicts.mask != 0 {
+        status = translate("家具发生重叠，请移开红线标记的物件", "Move the striped items apart to finish.")
+        status_color = conflict_ink
+    }
+    if notice != "" {
+        status = notice
+        status_color = muted_ink
+    }
+    if layout.status.w >= 210.0 {
+        let rect = layout.status
+        floating_card(r, rect, 18.0)
+        ui_push_clip(r, rect.x + 14.0, rect.y, rect.w - 28.0, rect.h)
+        let y = ui_text_v_center_y(r, rect.y, rect.h, 13.0, interface_face())
+        ui_draw_text(r, rect.x + 15.0, y, status, 13.0, status_color, interface_face())
+        ui_pop_clip(r)
+    }
+    let samples = layout.samples
+    floating_card(r, samples, 18.0)
+    let details = translate(`{spp} 样本`, `{spp} SPP`)
+    let width = ui_text_width(r, details, 13.0, interface_face())
+    let sample_y = ui_text_v_center_y(r, samples.y, samples.h, 13.0, interface_face())
+    ui_draw_text(r, samples.x + (samples.w - width) * 0.5, sample_y, details, 13.0, mint_ink, interface_face())
+    if settings_open { draw_settings(r, layout, mx, my) }
+    ui_flush_overlay(r, ui_color_rgba { 1.0, 1.0, 1.0, 1.0 })
+}
