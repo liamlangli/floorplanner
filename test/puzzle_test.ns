@@ -29,61 +29,125 @@ fn verify_primitive_collisions() {
     assert (conflicts.mask & wall_pair) == 0
 }
 
-fn verify_resident_feedback() {
-    reset_puzzle(1)
-    build_room()
-    reset_resident_feedback(1, 1.0)
-    assert resident_count == 2
-    assert resident_order[0] == resident_leo && resident_order[1] == resident_june
-    assert resident_feedbacks[resident_leo].reaction == 0
-    assert resident_feedbacks[resident_june].reaction == 0
-
-    place_furniture(sofa_item, 0.15, -1.70)
-    build_room()
-    update_resident_feedback(2.0, false)
-    assert resident_expression(resident_feedbacks[resident_leo], 2.0) == 1.0
-    let leo_motion = resident_motions[resident_leo]
-    let mia_motion = resident_motions[resident_mia]
-    let delighted = resident_feedbacks[resident_leo]
-    assert resident_nod(leo_motion, delighted, 2.325) > 0.76
-    assert resident_hop(leo_motion, delighted, 2.24) == 0.0
-    assert resident_hop(mia_motion, delighted, 2.24) > 0.063
-    assert resident_hop(mia_motion, delighted, 2.5) == 0.0
-    assert resident_nod(mia_motion, delighted, 2.325) == 0.0
-    assert resident_sway(mia_motion, 0.0) != resident_sway(leo_motion, 0.0)
-    assert mia_motion.sway_rate != leo_motion.sway_rate
-    assert resident_feedbacks[resident_june].reaction == 0
-
-    place_furniture(sofa_item, -0.30, 0.90)
-    build_room()
-    update_resident_feedback(3.0, false)
-    assert resident_expression(resident_feedbacks[resident_leo], 3.0) == -1.0
-    assert resident_bow(resident_feedbacks[resident_leo], 3.24) == 1.0
-    assert resident_bow(resident_feedbacks[resident_leo], 4.0) == 0.0
-    assert resident_nod(leo_motion, resident_feedbacks[resident_leo], 3.24) == 0.0
-    assert resident_feedbacks[resident_june].reaction == 0
-    update_resident_feedback(4.0, false)
-    assert resident_expression(resident_feedbacks[resident_leo], 5.0) == 0.0
-
-    reset_resident_feedback(1, 6.0)
-    assert resident_feedbacks[resident_leo].reaction == 0
-    assert resident_expression(resident_feedbacks[resident_leo], 6.0) == 0.0
+fn verify_expanded_puzzles() {
+    for index in 4 to level_total {
+        reset_puzzle(index)
+        build_room()
+        assert furthest_level == index
+        assert !complete_levels[index]
+        assert conflicts.mask == 0
+        assert requests_met(index) < level_requests(index).size
+        assert shape_count < shape_limit && group_count < group_limit
+        assert accent_finish != plaster
+        let room = current_room()
+        let notch = room.recess_a
+        assert notch.corner != 0
+        let sx = recess_x_side(notch)
+        let sz = recess_z_side(notch)
+        let outside = make_float3(notch.x + sx * 0.35, 5.0, notch.z + sz * 0.35)
+        let inside = make_float3(notch.x - sx * 0.20, 5.0, outside.z)
+        let down = make_float3(0, -1, 0)
+        assert !in_floor_plan(room, outside.x, outside.z)
+        assert in_floor_plan(room, inside.x, inside.z)
+        assert pick_scene(ray { outside, down }, true).point.y < -10.0
+        assert pick_scene(ray { inside, down }, true).point.y > -0.03
+        for item in sofa_item to art_item {
+            let extent = furniture_limits(item, item_yaw[item])
+            assert fits_in_plan(item_x[item], item_z[item], extent.x, extent.y)
+        }
+        if index == 4 {
+            assert room_right - room_left < studio_width
+            assert room_height < default_room_height
+            place_furniture(table_item, 2.0, 1.50)
+            let extent = furniture_limits(table_item, item_yaw[table_item])
+            assert fits_in_plan(item_x[table_item], item_z[table_item], extent.x, extent.y)
+            assert item_z[table_item] < 0.95
+            let front = room_wall(front_wall)
+            assert front.high == notch.x
+            move_wall_mount(window_item, front_wall, front.high, 0.83)
+            assert window_center + window_half_span < front.high
+            place_furniture(rug_item, 0.0, 0.10)
+            place_furniture(table_item, 0.10, 0.0)
+            place_furniture(chair_item, -1.19, 0.30)
+            move_wall_mount(art_item, back_wall, item_x[sofa_item], 1.86)
+        } else if index == 5 {
+            assert room_right - room_left > studio_width && room_height > default_room_height
+            place_furniture(table_item, 0.20, -0.15)
+            place_furniture(chair_item, 2.60, 0.70)
+            place_furniture(plant_item, 2.60, 1.75)
+            rotate_piece(chair_item, 0.0)
+            move_wall_mount(window_item, right_wall, 0.70, window_sill)
+            move_wall_mount(art_item, back_wall, 0.20, 1.86)
+        } else if index == 6 {
+            assert partitions.size == 1
+            let blocked = ray { make_float3(-0.8, 0.4, -1.0), make_float3(1, 0, 0) }
+            let doorway = ray { make_float3(-0.8, 0.4, 1.3), make_float3(1, 0, 0) }
+            assert pick_scene(blocked, false).point.x < partition_x
+            assert pick_scene(doorway, false).point.x > partition_x
+            place_furniture(plant_item, 3.15, -0.70)
+            assert !request_met(plant_in_study)
+            place_furniture(plant_item, -1.30, 1.30)
+            place_furniture(plant_item, 3.15, 1.30)
+            place_furniture(chair_item, 2.35, 1.55)
+            place_furniture(chair_item, 2.35, 0.65)
+            place_furniture(plant_item, 3.30, 0.65)
+            place_furniture(table_item, -1.80, 0.45)
+            move_wall_mount(window_item, back_wall, partition_x, window_sill)
+            assert abs(window_center - partition_x) >= window_half_span + partition_depth * 0.5
+        } else {
+            assert partitions.size == 2
+            assert room.recess_b.corner == front_left_corner
+            assert !in_floor_plan(room, room.left + 0.35, room.front - 0.35)
+            place_furniture(chair_item, 3.35, 1.50)
+            place_furniture(chair_item, 2.60, 1.50)
+            place_furniture(console_item, -3.90, 1.30)
+            place_furniture(console_item, 3.35, 1.30)
+            place_furniture(console_item, 3.35, -1.65)
+            place_furniture(table_item, -2.25, 0.65)
+        }
+        build_room()
+        assert conflicts.mask == 0
+        assert requests_met(index) == level_requests(index).size
+        register_solution()
+        assert complete_levels[index]
+        reset_puzzle(index)
+        build_room()
+        assert complete_levels[index] && requests_met(index) < level_requests(index).size
+    }
+    assert furthest_level == level_total - 1
+    reset_puzzle(0)
+    assert partitions.size == 0 && accent_finish == plaster
+    assert room_right - room_left == studio_width && room_front - room_back == studio_depth
 }
 
 fn main() {
     verify_primitive_collisions()
-    verify_resident_feedback()
     assert viewport_trace_extent(1) == 1
     assert viewport_trace_extent(1360) == 907
     assert viewport_trace_extent(1710) == 1140
-    assert motion_trace_extent(1) == 1
-    assert motion_trace_extent(2720) == 907 && motion_trace_extent(1710) == 570
+    let desktop_extent = viewport_render_extent(2720, 1710, false)
+    assert desktop_extent.width == 1814 && desktop_extent.height == 1140
+    let landscape_extent = viewport_render_extent(2868, 1320, true)
+    let portrait_extent = viewport_render_extent(1320, 2868, true)
+    assert landscape_extent.width == portrait_extent.height && landscape_extent.height == portrait_extent.width
+    assert landscape_extent.width * landscape_extent.height <= mobile_render_max_pixels
+    assert abs((landscape_extent.width as f32) / (landscape_extent.height as f32) - 2868.0 / 1320.0) < 0.01
+    let wide_extent = viewport_render_extent(3000, 600, true)
+    assert wide_extent.width == mobile_render_max_edge && wide_extent.height == 240
+    let tablet_extent = viewport_render_extent(2752, 2064, true)
+    assert tablet_extent.width * tablet_extent.height <= mobile_render_max_pixels
+    let small_extent = viewport_render_extent(320, 240, true)
+    assert small_extent.width == 214 && small_extent.height == 160
+    let minimal_extent = viewport_render_extent(1, 1, true)
+    assert minimal_extent.width == 1 && minimal_extent.height == 1
     assert viewport_sample_batch(1) == 1
     assert viewport_sample_batch(7) == 1
     assert viewport_sample_batch(8) == 4
     assert viewport_sample_batch(viewport_sample_limit - 2) == 2
-    assert trace_rows_per_dispatch(2720, 1710) < 1710
-    assert trace_rows_per_dispatch(320, 240) == 240
+    assert trace_rows_per_dispatch(2720, 1710, 1, false) < 1710
+    assert trace_rows_per_dispatch(320, 240, 1, false) == 240
+    let mobile_rows = trace_rows_per_dispatch(landscape_extent.width, landscape_extent.height, 4, true)
+    assert mobile_rows > 0 && mobile_rows * landscape_extent.width * 4 <= mobile_trace_sample_budget
     let cam = make_camera(make_float3(4.0, 5.0, 8.0), -0.65, -0.41, 0.40)
     let pan = orbit_pan_offset(cam, 10.0, 800.0, 50.0, 20.0)
     let horizontal_forward = make_float3(sin(-0.65) as f32, 0.0, -cos(-0.65) as f32)
@@ -103,8 +167,6 @@ fn main() {
     assert layout.preview.w == 1360.0 && layout.preview.h == 855.0
     assert !over_hud(layout, 600.0, 440.0)
     assert !over_hud(layout, 350.0, 830.0)
-    assert layout.portraits.h > 200.0
-    assert layout.portraits.y + layout.portraits.h == 855.0
     let brief_x = layout.brief.x + 20.0
     let brief_y = layout.brief.y + 20.0
     assert over_hud(layout, brief_x, brief_y)
@@ -120,8 +182,7 @@ fn main() {
     assert portrait.compact && portrait.has_brief && !portrait.brief_docked_right
     assert portrait.preview.y == -59.0 && portrait.preview.h == 956.0
     assert portrait.brief.y > portrait.toolbar.y + portrait.toolbar.h
-    assert portrait.brief.y + portrait.brief.h < portrait.portraits.y
-    assert portrait.portraits.y + portrait.portraits.h == 897.0
+    assert portrait.brief.y + portrait.brief.h < portrait.render_stats.y
     assert portrait.save_option.h > 0.0 && portrait.rotate_left_button.w > 0.0
     assert portrait.rotate_left_button.y + portrait.rotate_left_button.h <= portrait.brief.y
     assert portrait.save_button.w >= 24.0 && portrait.save_button.x > portrait.reset_button.x + portrait.reset_button.w
@@ -236,7 +297,7 @@ fn main() {
     assert conflicts.mask == 0
     assert requests_met(3) == level_requests(3).size
     register_solution()
-    assert complete_levels[3] && furthest_level == 3
+    assert complete_levels[3] && furthest_level == 4
     assert !edit_allowed(front_wall) && !edit_allowed(ceiling_cut)
     assert edit_allowed(window_item) && edit_allowed(art_item)
     let chinese_requests = level_requests(level_index)
@@ -253,5 +314,6 @@ fn main() {
     }
     assert complete_levels[level_index] && requests_met(level_index) == english_requests.size
     chinese_ui = true
-    print("Four puzzles solved, all unlocks verified, house boundaries fixed.\n")
+    verify_expanded_puzzles()
+    print("All eight puzzles solved, including recessed corners, doorways and sequential unlocks.\n")
 }

@@ -155,7 +155,8 @@ fn draw_selection_outline(color: float4, r: ray, cam: camera, detached: i32) flo
     if !visible_to_ray(face, hidden) { return color }
     let center = make_float3(shader_root_f32(18), shader_root_f32(30), shader_root_f32(19))
     let normal = make_float3(0, 1, 0)
-    let wall = room_wall(face)
+    let room = display_room()
+    let wall = wall_for_room(face, room)
     if face != 0 { normal = wall.inward }
     let t = plane_distance(r, center, normal)
     if t <= 0.0 { return color }
@@ -163,12 +164,12 @@ fn draw_selection_outline(color: float4, r: ray, cam: camera, detached: i32) flo
     let relative = sub3(p, center)
     let plane_point = make_float2(0, 0)
     if face == 0 {
-        if p.x < room_left || p.x > room_right || p.z < room_back || p.z > room_front { return color }
+        if !in_floor_plan(room, p.x, p.z) { return color }
         let local = rotate_y(relative, shader_root_f32(22), -shader_root_f32(23))
         plane_point = make_float2(local.x, local.z)
     } else {
         let u = dot3(p, wall.tangent)
-        if u < wall.low || u > wall.high || p.y < 0.0 || p.y > room_height { return color }
+        if u < wall.low || u > wall.high || p.y < 0.0 || p.y > room.top { return color }
         plane_point = make_float2(dot3(relative, wall.tangent), relative.y)
     }
 
@@ -207,6 +208,16 @@ fn display_camera() camera {
     return cam
 }
 
+fn display_room() room_bounds {
+    let a = corner_recess { shader_root_f32(58), shader_root_f32(59), shader_root_f32(60) as i32 }
+    let b = corner_recess { shader_root_f32(61), shader_root_f32(62), shader_root_f32(63) as i32 }
+    return room_bounds {
+        shader_root_f32(48), shader_root_f32(49), shader_root_f32(50), shader_root_f32(51),
+        shader_root_f32(52), shader_root_f32(53), shader_root_f32(54), shader_root_f32(47) as i32,
+        shader_root_f32(57) as i32, a, b
+    }
+}
+
 fn display_ray(cam: camera, uv: float2) ray {
     return pointer_ray(cam, (2.0 * uv.x - 1.0) * shader_root_f32(31), 1.0 - 2.0 * uv.y)
 }
@@ -224,25 +235,57 @@ fn fs_dragged_piece(inlet: display_vertex) float4 {
     let r = display_ray(cam, inlet.uv)
     let object = display_selection()
     let hidden = shader_root_f32(26) as i32
-    let sel_hit = intersect_selected_only(r, object, hidden)
-    if !selection_is_visible(sel_hit, display_static_depth(inlet.uv)) {
-        return shader_sample_texture_nearest(inlet.uv)
+    let screen_height = shader_root_f32(25)
+    let background = shader_sample_texture_nearest(inlet.uv)
+    let center = mul3(add3(object.lower, object.upper), 0.5)
+    let size = sub3(object.upper, center)
+    let far = dot3(sub3(center, r.origin), r.direction) + unit_sqrt(dot3(size, size))
+    let pad = maximum(0.0001, 2.0 * cam.spread * far / screen_height)
+    let padding = make_float3(pad, pad, pad)
+    let interval = bounds(r.origin, inverse_direction(r.direction), sub3(object.lower, padding), add3(object.upper, padding))
+    if !intersects(interval, 1000.0) { return background }
+
+    let cached_depth = display_static_depth(inlet.uv)
+    let limit = cached_depth + maximum(0.006, 0.002 * cached_depth)
+    let surface = hit { limit, make_float3(0, 1, 0), 0, 0 }
+    let edge = silhouette_sample { 0.0, limit, r.origin, surface.normal }
+    let edge_finish = 0
+    for index in object.first to object.end {
+        let slot = index * shape_stride
+        if shader_buffer_f32(0, slot + 11) as i32 != object.item { continue }
+        if !visible_to_ray(shader_buffer_f32(0, slot + 10) as i32, hidden) { continue }
+        let shape = shader_primitive(slot)
+        let nearest = intersect_primitive(r, shape, hit { limit, surface.normal, 0, 0 })
+        if nearest.distance < surface.distance { surface = nearest }
+        if edge.coverage >= 1.0 { continue }
+        let sample = sample_primitive_silhouette(r, shape, cam, screen_height)
+        if sample.coverage <= 0.0 || (nearest.finish == 0 && sample.depth > limit) { continue }
+        if sample.coverage > edge.coverage || (sample.coverage == edge.coverage && sample.depth < edge.depth) {
+            edge = sample
+            edge_finish = shape.finish
+        }
     }
 
-    let point = add3(r.origin, mul3(r.direction, sel_hit.distance))
-    let screen_height = shader_root_f32(25)
+    let point = edge.point
+    let n = edge.normal
+    let finish = edge_finish
+    let coverage = edge.coverage
+    if surface.finish != 0 {
+        point = hit_point(r, surface.distance)
+        n = surface.normal
+        finish = surface.finish
+        coverage = maximum(0.5, coverage)
+    }
+    if coverage <= 0.0 { return background }
+
     let groups_count = shader_root_f32(27) as i32
     let detached = shader_root_f32(39) as i32
-    let n = sel_hit.normal
     if dot3(n, r.direction) > 0.0 { n = mul3(n, -1.0) }
-    let m = material_at_surface(sel_hit.finish, point, n, shader_root_f32(40), shader_root_f32(41), shader_root_f32(42), shader_root_f32(43), shader_root_f32(44) as i32, shader_root_f32(45), shader_root_f32(46))
-    let room = room_bounds {
-        shader_root_f32(48), shader_root_f32(49), shader_root_f32(50), shader_root_f32(51),
-        shader_root_f32(52), shader_root_f32(53), shader_root_f32(54), shader_root_f32(47) as i32
-    }
+    let m = material_at_surface(finish, point, n, shader_root_f32(40), shader_root_f32(41), shader_root_f32(42), shader_root_f32(43), shader_root_f32(44) as i32, shader_root_f32(45), shader_root_f32(46))
+    let room = display_room()
     let rot = rc_ign(floor((inlet.uv.x * shader_root_f32(55)) as f64) as f32, floor((inlet.uv.y * screen_height) as f64) as f32)
     let lighting = rc_surface_color(m, point, n, mul3(r.direction, -1.0), room, rot, rc_occluders { groups_count, detached, shader_root_f32(56) })
-    return float4 { lighting.x, lighting.y, lighting.z, 1.0 }
+    return blend_hdr(background, float4 { lighting.x, lighting.y, lighting.z, 1.0 }, coverage)
 }
 
 fn fs_display(inlet: display_vertex) float4 {

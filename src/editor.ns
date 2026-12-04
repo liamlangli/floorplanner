@@ -36,7 +36,6 @@ struct workspace_layout {
     save_option: ui_rect,
     rotate_left_button: ui_rect,
     rotate_right_button: ui_rect,
-    portraits: ui_rect,
     render_stats: ui_rect,
     has_brief: bool,
     compact: bool,
@@ -59,29 +58,11 @@ let grab_wall = 0
 let grab_point = float3 { 0, 0, 0 }
 let grab_original = float3 { 0, 0, 0 }
 
-lit portrait_spacing = 0.72
-
-fn resident_strip(preview: ui_rect, left: f64, right: f64, size_limit: f64, count: i32) ui_rect {
-    let width_in_portraits = count as f64 * portrait_spacing + 0.05
-    let available = maximum(0.0, (right - left) as f32)
-    let size = minimum(size_limit as f32, available / width_in_portraits as f32) as f64
-    let bottom = preview.y + preview.h
-    return ui_rect { left, bottom - size, size * width_in_portraits, size }
-}
-
 fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
     let empty = ui_rect { 0.0, 0.0, 0.0, 0.0 }
     let portrait = height > width
     let compact = width < 680.0 || height < 520.0
     let requests = level_requests(level_index)
-    let party = 0
-    let last_owner = -1
-    for i in 0 to requests.size {
-        if requests[i].owner != last_owner {
-            party = party + 1
-            last_owner = requests[i].owner
-        }
-    }
     if !compact {
         let brand_width: f64 = 202.0
         if chinese_ui { brand_width = 160.0 }
@@ -111,17 +92,14 @@ fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
         let restart = ui_rect { brief.x + 93.0, button_y, 70.0, 34.0 }
         let next = ui_rect { brief.x + 170.0, button_y, brief.w - 186.0, 34.0 }
         let render_stats = ui_rect { width - 122.0, height - 55.0, 104.0, 37.0 }
-        let portrait_right = render_stats.x - 8.0
-        if has_brief { portrait_right = brief.x - 8.0 }
-        let portraits = resident_strip(preview, 8.0, portrait_right, 232.0, party)
         let rot_left = empty
         let rot_right = empty
         if touch_mode {
-            let rot_y = portraits.y - 52.0
+            let rot_y = height - 56.0
             rot_left = ui_rect { 18.0, rot_y, 96.0, 38.0 }
             rot_right = ui_rect { 122.0, rot_y, 96.0, 38.0 }
         }
-        return workspace_layout { preview, brand, toolbar, brief, previous, restart, next, cut, reset, save, brief_toggle, lighting, settings, menu, zh_option, en_option, empty, rot_left, rot_right, portraits, render_stats, has_brief, false, true }
+        return workspace_layout { preview, brand, toolbar, brief, previous, restart, next, cut, reset, save, brief_toggle, lighting, settings, menu, zh_option, en_option, empty, rot_left, rot_right, render_stats, has_brief, false, true }
     }
 
     let pad = 12.0
@@ -174,8 +152,6 @@ fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
         bottom_y = height - bottom_h - 6.0
     }
     let render_stats = ui_rect { width - 104.0 - pad, bottom_y, 104.0, bottom_h }
-    let size_limit = minimum(183.0, (height * 0.40) as f32) as f64
-    let portraits = resident_strip(preview, 3.0, render_stats.x - 4.0, size_limit, party)
 
     let has_brief = false
     let brief_docked_right = !portrait
@@ -189,12 +165,12 @@ fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
     if portrait {
         has_brief = show_brief && height >= 360.0
         let brief_h = 240.0 + (requests.size - 2) as f64 * 34.0
-        let sheet_bottom = portraits.y - 17.0
+        let sheet_bottom = bottom_y - 12.0
         let sheet_top = toolbar.y + toolbar.h + 52.0
         let max_sheet_h = between((sheet_bottom - sheet_top) as f32, 0.0, 310.0) as f64
         let sheet_h = minimum(brief_h as f32, max_sheet_h as f32) as f64
         brief = ui_rect { pad, sheet_bottom - sheet_h, width - pad * 2.0, sheet_h }
-        let rot_y = portraits.y - 52.0
+        let rot_y = bottom_y - 46.0
         if has_brief { rot_y = brief.y - 46.0 }
         let rot_w = 96.0
         let rot_x = (width - (rot_w * 2.0 + 10.0)) * 0.5
@@ -205,10 +181,7 @@ fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
         let brief_w = between((width * 0.34) as f32, 248.0, 304.0) as f64
         let brief_top = top_y + bar_size + 6.0
         brief = ui_rect { width - brief_w - pad, brief_top, brief_w, bottom_y - brief_top - 8.0 }
-        let portrait_right = render_stats.x - 4.0
-        if has_brief { portrait_right = brief.x - 7.0 }
-        portraits = resident_strip(preview, 3.0, portrait_right, size_limit, party)
-        let rot_y = portraits.y - 47.0
+        let rot_y = bottom_y - 44.0
         rot_left = ui_rect { pad, rot_y, 88.0, 36.0 }
         rot_right = ui_rect { pad + 96.0, rot_y, 88.0, 36.0 }
     }
@@ -220,7 +193,7 @@ fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
         restart = ui_rect { previous.x + small_w + 8.0, button_y, small_w, 32.0 }
         next = ui_rect { restart.x + small_w + 8.0, button_y, brief.x + brief.w - 14.0 - (restart.x + small_w + 8.0), 32.0 }
     }
-    return workspace_layout { preview, brand, toolbar, brief, previous, restart, next, cut, reset, save, brief_toggle, lighting, settings, menu, zh_option, en_option, save_option, rot_left, rot_right, portraits, render_stats, has_brief, true, brief_docked_right }
+    return workspace_layout { preview, brand, toolbar, brief, previous, restart, next, cut, reset, save, brief_toggle, lighting, settings, menu, zh_option, en_option, save_option, rot_left, rot_right, render_stats, has_brief, true, brief_docked_right }
 }
 
 fn in_rect(r: ui_rect, x: f64, y: f64) bool {
@@ -600,9 +573,8 @@ fn toolbar_icon(r: ref ui_renderer, rect: ui_rect, icon: i32, active: bool, mx: 
     }
 }
 
-fn draw_editor(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64, is_cutaway: bool, night: bool, fps: i32, spp: i32, notice: str, now: f64) {
+fn draw_editor(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64, is_cutaway: bool, night: bool, fps: i32, spp: i32, notice: str) {
     ui_begin_frame(r)
-    draw_residents(r, layout, mx, my, now)
     draw_brand(r, layout.brand)
     floating_card(r, layout.toolbar, layout.toolbar.h * 0.48)
     toolbar_icon(r, layout.cut_button, icon_cutaway, is_cutaway, mx, my)

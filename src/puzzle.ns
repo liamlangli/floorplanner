@@ -1,7 +1,7 @@
 use std
 use simd
 
-lit level_total = 4
+lit level_total = 8
 lit table_on_rug = 1
 lit chair_by_table = 2
 lit sofa_back = 3
@@ -12,6 +12,11 @@ lit window_by_chair = 7
 lit table_by_sofa = 8
 lit separate_furniture = 9
 lit art_over_sofa = 10
+lit chair_in_study = 11
+lit plant_in_study = 12
+lit chair_in_reading_room = 13
+lit console_in_back_room = 14
+lit tea_in_living_room = 15
 
 lit resident_mia = 0
 lit resident_leo = 1
@@ -21,7 +26,6 @@ lit resident_noor = 4
 lit resident_mina = 5
 lit resident_owen = 6
 lit resident_pia = 7
-lit resident_total = 8
 
 struct resident_request {
     owner: i32,
@@ -36,14 +40,22 @@ fn level_title(index: i32) str {
     if index == 0 { return translate("两人茶会", "Tea for two") }
     if index == 1 { return translate("留一条路", "Room to roam") }
     if index == 2 { return translate("阳光角落", "The sunroom") }
-    return translate("三人同住", "Three under one roof")
+    if index == 3 { return translate("三人同住", "Three under one roof") }
+    if index == 4 { return translate("小间茶室", "A little tea room") }
+    if index == 5 { return translate("横厅小聚", "Room for company") }
+    if index == 6 { return translate("客厅与书房", "A living room and a study") }
+    return translate("一厅两室", "Three rooms to share")
 }
 
 fn level_brief(index: i32) str {
     if index == 0 { return translate("米雅想留一个地方, 和朋友喝茶聊天", "Mia wants a spot for tea and long conversations.") }
     if index == 1 { return translate("里奥想留一条通道, 小君想有个读书的座位", "Leo needs a clear route. June wants a reading seat.") }
     if index == 2 { return translate("阿里想有个明亮的角落, 诺尔今晚要招待朋友", "Ari wants a bright nook. Noor is hosting tonight.") }
-    return translate("三位住户共用一间客厅, 各有各的需求", "Three housemates are sharing one living room.")
+    if index == 3 { return translate("三位住户共用一间客厅, 各有各的需求", "Three housemates are sharing one living room.") }
+    if index == 4 { return translate("房间小了一圈, 米雅还是想留个喝茶的地方", "Mia wants a place for tea in a smaller room.") }
+    if index == 5 { return translate("诺尔想在长客厅里招待朋友, 阿里想靠窗坐", "Noor wants to host in the long living room. Ari wants a seat by the window.") }
+    if index == 6 { return translate("小君想在右边的书房看书, 米雅想在客厅喝茶", "June wants to read in the study on the right. Mia wants tea in the living room.") }
+    return translate("把阅读区和收纳分到右边的两间小室, 客厅留给大家喝茶", "Give reading and storage a room each on the right. Keep the living room for tea.")
 }
 
 fn request_text(rule: i32) str {
@@ -57,6 +69,11 @@ fn request_text(rule: i32) str {
     if rule == table_by_sofa { return translate("让茶几和沙发相距 0.95 至 1.55 米", "Keep the table 0.95 to 1.55 m from the sofa.") }
     if rule == separate_furniture { return translate("家具之间留出空间, 别叠在一起", "Keep the solid furniture from overlapping.") }
     if rule == art_over_sofa { return translate("把挂画移到沙发正上方", "Center the wall art over the sofa.") }
+    if rule == chair_in_study { return translate("把扶手椅搬到右侧书房", "Move the armchair into the study on the right.") }
+    if rule == plant_in_study { return translate("把盆栽也搬到右侧书房", "Move the plant into the study too.") }
+    if rule == chair_in_reading_room { return translate("把扶手椅放进右前方的阅读室", "Put the armchair in the front-right reading room.") }
+    if rule == console_in_back_room { return translate("把边柜放进右后方的小室", "Put the console in the back-right room.") }
+    if rule == tea_in_living_room { return translate("把地毯和茶几留在左侧客厅", "Keep the rug and coffee table in the living room on the left.") }
     return ""
 }
 
@@ -95,15 +112,109 @@ fn level_requests(index: i32) [resident_request] {
             resident_request { resident_noor, separate_furniture }
         ]
     }
+    if index == 3 {
+        return [
+            resident_request { resident_mina, sofa_back },
+            resident_request { resident_mina, art_over_sofa },
+            resident_request { resident_owen, window_by_chair },
+            resident_request { resident_owen, chair_faces_window },
+            resident_request { resident_pia, clear_aisle },
+            resident_request { resident_pia, table_on_rug },
+            resident_request { resident_pia, separate_furniture }
+        ]
+    }
+    if index == 4 {
+        return [
+            resident_request { resident_mia, table_on_rug },
+            resident_request { resident_mia, chair_by_table },
+            resident_request { resident_mina, art_over_sofa }
+        ]
+    }
+    if index == 5 {
+        return [
+            resident_request { resident_noor, table_by_sofa },
+            resident_request { resident_noor, art_over_sofa },
+            resident_request { resident_ari, window_by_chair },
+            resident_request { resident_ari, chair_faces_window },
+            resident_request { resident_ari, plant_by_chair }
+        ]
+    }
+    if index == 6 {
+        return [
+            resident_request { resident_june, chair_in_study },
+            resident_request { resident_june, plant_in_study },
+            resident_request { resident_june, plant_by_chair },
+            resident_request { resident_mia, tea_in_living_room },
+            resident_request { resident_mia, table_on_rug }
+        ]
+    }
     return [
-        resident_request { resident_mina, sofa_back },
-        resident_request { resident_mina, art_over_sofa },
+        resident_request { resident_owen, chair_in_reading_room },
         resident_request { resident_owen, window_by_chair },
-        resident_request { resident_owen, chair_faces_window },
-        resident_request { resident_pia, clear_aisle },
-        resident_request { resident_pia, table_on_rug },
-        resident_request { resident_pia, separate_furniture }
+        resident_request { resident_pia, console_in_back_room },
+        resident_request { resident_mia, tea_in_living_room },
+        resident_request { resident_mia, table_on_rug }
     ]
+}
+
+fn reset_expanded_puzzle(index: i32) {
+    if index == 4 {
+        set_room_size(5.20, 3.90, 2.65)
+        accent_finish = blush_paint
+        for item in sofa_item to art_item { place_furniture(item, home_x[item], home_z[item]) }
+        place_furniture(sofa_item, 0.0, -1.38)
+        place_furniture(table_item, 1.55, 0.40)
+        place_furniture(console_item, 1.98, -1.15)
+        place_furniture(plant_item, -1.95, -1.05)
+        place_furniture(rug_item, -0.20, 0.10)
+        art_center = 1.25
+        recess_a = corner_recess { 1.55, 0.95, front_right_corner }
+    } else if index == 5 {
+        set_room_size(7.70, 4.80, 3.10)
+        wall_finish = blue_paint
+        accent_finish = striped_wallpaper
+        window_wall = right_wall
+        window_center = -0.75
+        art_center = -1.30
+        place_furniture(table_item, 2.25, 0.95)
+        place_furniture(plant_item, -2.55, -0.20)
+        rotate_piece(chair_item, pi)
+        recess_a = corner_recess { -2.05, -0.95, back_left_corner }
+    } else if index == 6 {
+        set_room_size(8.40, 6.00, 2.85)
+        wall_finish = sage_paint
+        accent_finish = glazed_tiles
+        window_wall = right_wall
+        window_center = 0.35
+        art_center = -1.85
+        place_furniture(sofa_item, -1.85, -2.30)
+        place_furniture(table_item, -1.55, -0.80)
+        place_furniture(chair_item, -2.55, 1.55)
+        place_furniture(console_item, 3.20, -1.80)
+        place_furniture(plant_item, -3.50, -0.70)
+        place_furniture(rug_item, -1.80, 0.45)
+        partitions = [room_partition { true, partition_x, room_back, room_front, -0.15, 2.65 }]
+        recess_a = corner_recess { -2.65, 2.05, front_left_corner }
+    } else {
+        set_room_size(10.20, 6.80, 3.05)
+        wall_finish = honey_paint
+        accent_finish = botanical_wallpaper
+        window_wall = right_wall
+        window_center = 1.50
+        art_center = -2.50
+        place_furniture(sofa_item, -2.50, -2.70)
+        place_furniture(table_item, -2.25, -0.75)
+        place_furniture(chair_item, 3.35, -1.85)
+        place_furniture(console_item, -3.90, -0.60)
+        place_furniture(plant_item, 4.30, 2.35)
+        place_furniture(rug_item, -2.25, 0.65)
+        partitions = [
+            room_partition { true, partition_x, room_back, room_front, -0.15, 2.75 },
+            room_partition { false, partition_z, partition_x, room_right, 2.40, 4.55 }
+        ]
+        recess_a = corner_recess { 3.75, -2.45, back_right_corner }
+        recess_b = corner_recess { -3.85, 1.80, front_left_corner }
+    }
 }
 
 fn reset_puzzle(index: i32) {
@@ -113,19 +224,24 @@ fn reset_puzzle(index: i32) {
         place_furniture(table_item, 1.63, -0.63)
         place_furniture(rug_item, -0.28, 0.12)
     } else if index == 1 {
+        accent_finish = sage_paint
         place_furniture(sofa_item, -0.30, 0.90)
         place_furniture(console_item, 2.13, -1.42)
     } else if index == 2 {
+        accent_finish = honey_paint
         place_furniture(table_item, 1.66, 0.80)
         place_furniture(plant_item, 2.18, 0.16)
         window_center = -0.85
-    } else {
+    } else if index == 3 {
+        accent_finish = blue_paint
         place_furniture(sofa_item, 0.68, 0.56)
         place_furniture(table_item, -1.75, 1.14)
         place_furniture(console_item, 2.20, -1.94)
         place_furniture(rug_item, 1.25, 0.16)
         window_center = -0.80
         art_center = -0.80
+    } else {
+        reset_expanded_puzzle(index)
     }
 }
 
@@ -165,6 +281,11 @@ fn center_distance(a: i32, b: i32) f32 {
     return unit_sqrt(dot3(delta, delta))
 }
 
+fn in_right_room(item: i32) bool {
+    let extent = furniture_limits(item, item_yaw[item])
+    return item_x[item] - extent.x >= partition_x + partition_depth * 0.5
+}
+
 fn request_met(rule: i32) bool {
     if rule == table_on_rug {
         return pieces_fit_axis(table_item, rug_item, piece_x_axis(rug_item)) && pieces_fit_axis(table_item, rug_item, piece_z_axis(rug_item))
@@ -182,6 +303,21 @@ fn request_met(rule: i32) bool {
         return distance >= 0.95 && distance <= 1.55
     }
     if rule == separate_furniture { return conflicts.mask == 0 }
+    if rule == chair_in_study { return in_right_room(chair_item) }
+    if rule == plant_in_study { return in_right_room(plant_item) }
+    if rule == chair_in_reading_room {
+        let extent = furniture_limits(chair_item, item_yaw[chair_item])
+        return in_right_room(chair_item) && item_z[chair_item] - extent.y >= partition_z + partition_depth * 0.5
+    }
+    if rule == console_in_back_room {
+        let extent = furniture_limits(console_item, item_yaw[console_item])
+        return in_right_room(console_item) && item_z[console_item] + extent.y <= partition_z - partition_depth * 0.5
+    }
+    if rule == tea_in_living_room {
+        let table_edge = item_x[table_item] + furniture_limits(table_item, item_yaw[table_item]).x
+        let rug_edge = item_x[rug_item] + furniture_limits(rug_item, item_yaw[rug_item]).x
+        return maximum(table_edge, rug_edge) <= partition_x - partition_depth * 0.5
+    }
     if rule == art_over_sofa {
         let wall = room_wall(art_wall)
         let sofa = piece_position(sofa_item)

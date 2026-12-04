@@ -82,6 +82,10 @@ fn blend(a: f32, b: f32, t: f32) f32 {
     return a + (b - a) * t
 }
 
+fn blend_vec3(a: float3, b: float3, t: f32) float3 {
+    return make_float3(blend(a.x, b.x, t), blend(a.y, b.y, t), blend(a.z, b.z, t))
+}
+
 fn smooth_unit(t: f32) f32 {
     let u = clamp_unit(t)
     return u * u * (3.0 - 2.0 * u)

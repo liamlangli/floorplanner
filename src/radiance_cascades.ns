@@ -373,15 +373,17 @@ fn rc_direct_sun_pbr(o: float3, geom_n: float3, view_dir: float3, m: material, r
 
 fn rc_direct_ceiling(o: float3, n: float3, view_dir: float3, m: material, rot: f32, room: room_bounds, scene: rc_occluders) float3 {
     let light = make_float3(0.0, 0.0, 0.0)
-    if scene.night <= 0.0 { return light }
-    for i in 0 to 2 {
-        let s = sample_ceiling(o, n, ((i as f32) + 0.5) * 0.5, rot + (i as f32) * 0.5, room, scene.group_count, scene.excluded)
-        if s.pdf > 0.0 {
-            let bsdf = surface_brdf(m, view_dir, s.direction)
-            light = add3(light, mul3(bsdf.value, clamp_unit(dot3(m.normal, s.direction)) / s.pdf))
+    if scene.night <= 0.0 && room.partition_count == 0 { return light }
+    for fixture in 0 to room.partition_count + 1 {
+        for i in 0 to 2 {
+            let s = sample_ceiling(o, n, ((i as f32) + 0.5) * 0.5, rot + (i as f32) * 0.5, room, fixture, scene.group_count, scene.excluded)
+            if s.pdf > 0.0 {
+                let bsdf = surface_brdf(m, view_dir, s.direction)
+                light = add3(light, mul3(bsdf.value, clamp_unit(dot3(m.normal, s.direction)) / s.pdf))
+            }
         }
     }
-    return mul3(hadamard3(light, ceiling_emission(scene.night)), 0.5)
+    return mul3(hadamard3(light, ceiling_emission(scene.night, room)), 0.5)
 }
 
 fn rc_trace_segment(origin: float3, dir: float3, t_start: f32, t_end: f32, t_exit: f32, t_outer: f32, wall_margin: f32, is_top: bool, room: room_bounds, bounce_weight: f32) float4 {
@@ -401,14 +403,17 @@ fn rc_trace_segment(origin: float3, dir: float3, t_start: f32, t_end: f32, t_exi
         let m = material_at(h.finish, point, n)
         let o = add3(point, mul3(n, ray_offset))
         let rad = rc_direct_sun_diffuse(o, n, m, night)
-        if night > 0.0 {
+        if night > 0.0 || room.partition_count > 0 {
+            let emission = ceiling_emission(night, room)
             if h.finish == ceiling_diffuser {
-                rad = add3(rad, ceiling_emission(night))
+                rad = add3(rad, emission)
             } else {
-                let lamp = sample_ceiling(o, n, 0.0, 0.0, room, shader_root_f32(8) as i32, shader_root_f32(34) as i32)
-                if lamp.pdf > 0.0 {
-                    let value = clamp_unit(dot3(m.normal, lamp.direction)) * (1.0 - m.metallic) * inv_pi / lamp.pdf
-                    rad = add3(rad, mul3(hadamard3(m.albedo, ceiling_emission(night)), value))
+                for fixture in 0 to room.partition_count + 1 {
+                    let lamp = sample_ceiling(o, n, 0.0, 0.0, room, fixture, shader_root_f32(8) as i32, shader_root_f32(34) as i32)
+                    if lamp.pdf > 0.0 {
+                        let value = clamp_unit(dot3(m.normal, lamp.direction)) * (1.0 - m.metallic) * inv_pi / lamp.pdf
+                        rad = add3(rad, mul3(hadamard3(m.albedo, emission), value))
+                    }
                 }
             }
         }
@@ -622,10 +627,6 @@ fn rc_shade_exterior(o: float3, geom_n: float3, view_dir: float3, m: material, r
     return add3(direct, add3(diff, spec))
 }
 
-fn blend_vec3(a: float3, b: float3, t: f32) float3 {
-    return make_float3(blend(a.x, b.x, t), blend(a.y, b.y, t), blend(a.z, b.z, t))
-}
-
 fn rc_pack_albedo(albedo: float3) f32 {
     let ri = floor((clamp_unit(albedo.x) * 255.0 + 0.5) as f64) as f32
     let gi = floor((clamp_unit(albedo.y) * 255.0 + 0.5) as f64) as f32
@@ -661,17 +662,16 @@ fn cs_rc_shade() void {
     if shader_root_f32(9) > 0.5 { hidden = camera_cut_mask(cam.eye, room) }
     let aspect = shader_root_f32(32)
     let r = render_ray(cam, ((x as f32) + 0.5) / (width as f32), ((y as f32) + 0.5) / (height as f32), aspect)
-    let h = intersect_render_scene(r, hidden, shader_root_f32(34) as i32)
+    let sky_distance = sky_dome_distance(r)
+    let h = intersect_scene_tagged(r, sky_distance, hidden, false, shader_root_f32(8) as i32, false, shader_root_f32(34) as i32, true)
     let guide_offset = (y * width + x) * path_accumulation_stride
     let night = shader_root_f32(35)
     let haze = 0.0
     if h.finish == ground { haze = ground_haze(h.distance) }
-    if h.finish == sky_dome || haze >= 1.0 {
-        let distance_to_sky = h.distance
-        if h.finish == ground { distance_to_sky = sky_dome_distance(r) }
-        let sky = sky_dome_radiance(r, distance_to_sky, night)
+    if h.finish == 0 || haze >= 1.0 {
+        let sky = sky_dome_radiance(r, sky_distance, night)
         rc_write_guide(guide_offset, make_float2(0.0, 0.0), 0.0, 0.0)
-        shader_write_texture(x, y, float4 { sky.x, sky.y, sky.z, 1.0 })
+        shader_write_texture(x, y, float4 { sky.x, sky.y, sky.z, 0.0 })
         return
     }
 
@@ -683,9 +683,10 @@ fn cs_rc_shade() void {
     rc_write_guide(guide_offset, oct_encode(n), h.distance, rc_pack_albedo(m.albedo))
     let scene = rc_occluders { shader_root_f32(8) as i32, shader_root_f32(34) as i32, night }
     let color = rc_surface_color(m, point, n, mul3(r.direction, -1.0), room, rot, scene)
-    if h.finish == ceiling_diffuser && r.direction.y > 0.0 { color = add3(color, ceiling_emission(night)) }
+    if h.finish == ceiling_diffuser && r.direction.y > 0.0 { color = add3(color, ceiling_emission(night, room)) }
     if haze > 0.0 { color = blend_vec3(color, sky_dome_radiance(r, sky_dome_distance(r), night), haze) }
-    shader_write_texture(x, y, float4 { color.x, color.y, color.z, 1.0 })
+    // Carry the visible primitive index through the first filter pass in HDR alpha.
+    shader_write_texture(x, y, float4 { color.x, color.y, color.z, h.item as f32 })
 }
 
 fn rc_surface_color(m: material, point: float3, n: float3, view_dir: float3, room: room_bounds, rot: f32, scene: rc_occluders) float3 {
@@ -713,18 +714,22 @@ fn rc_surface_color(m: material, point: float3, n: float3, view_dir: float3, roo
 }
 
 fn rc_guide_normal(offset: i32) float3 {
-    return normalize3(oct_point(shader_buffer_f32(0, offset), shader_buffer_f32(0, offset + 1)))
+    return normalize3(oct_point(shader_buffer_f32(3, offset), shader_buffer_f32(3, offset + 1)))
+}
+
+fn rc_guide_depth(x: i32, y: i32, width: i32) f32 {
+    return shader_buffer_f32(3, (y * width + x) * path_accumulation_stride + 2)
 }
 
 fn rc_filtered_color(x: i32, y: i32, width: i32, height: i32) float4 {
     let color = shader_read_texture(x, y)
     let center_offset = (y * width + x) * path_accumulation_stride
-    let depth = shader_buffer_f32(0, center_offset + 2)
+    let depth = rc_guide_depth(x, y, width)
     if depth <= 0.0 { return color }
 
     let step = shader_root_f32(4) as i32
     let normal_c = rc_guide_normal(center_offset)
-    let alb_c = rc_unpack_albedo(shader_buffer_f32(0, center_offset + 3))
+    let alb_c = rc_unpack_albedo(shader_buffer_f32(3, center_offset + 3))
     let light_c = make_float3(color.x / alb_c.x, color.y / alb_c.y, color.z / alb_c.z)
     let light_sum = light_c
     let w_sum = 1.0
@@ -737,7 +742,7 @@ fn rc_filtered_color(x: i32, y: i32, width: i32, height: i32) float4 {
             let sy = y + dy * step
             if sx < 0 || sx >= width || sy < 0 || sy >= height { continue }
             let n_offset = (sy * width + sx) * path_accumulation_stride
-            let d_n = shader_buffer_f32(0, n_offset + 2)
+            let d_n = rc_guide_depth(sx, sy, width)
             if d_n <= 0.0 { continue }
             let w_d = clamp_unit(1.0 - abs(d_n - depth) / depth_tol)
             if w_d <= 0.001 { continue }
@@ -751,14 +756,52 @@ fn rc_filtered_color(x: i32, y: i32, width: i32, height: i32) float4 {
             let w = w_k * w_d * w_n
             if w <= 0.0001 { continue }
             let c_n = shader_read_texture(sx, sy)
-            let alb_n = rc_unpack_albedo(shader_buffer_f32(0, n_offset + 3))
+            let alb_n = rc_unpack_albedo(shader_buffer_f32(3, n_offset + 3))
             let light_n = make_float3(c_n.x / alb_n.x, c_n.y / alb_n.y, c_n.z / alb_n.z)
             light_sum = add3(light_sum, mul3(light_n, w))
             w_sum = w_sum + w
         }
     }
     let out = hadamard3(mul3(light_sum, 1.0 / w_sum), alb_c)
-    return float4 { out.x, out.y, out.z, 1.0 }
+    return float4 { out.x, out.y, out.z, color.w }
+}
+
+fn rc_resolve_silhouette(x: i32, y: i32, width: i32, height: i32, color: float4) float4 {
+    let cam = render_camera()
+    let r = render_ray(cam, ((x as f32) + 0.5) / (width as f32), ((y as f32) + 0.5) / (height as f32), shader_root_f32(32))
+    let depth = rc_guide_depth(x, y, width)
+    let shape_index = color.w as i32
+    let center_coverage = -1.0
+    let weight = 0.0
+    let edge = color
+    for dy in -1 to 2 {
+        for dx in -1 to 2 {
+            if abs(dx) + abs(dy) != 1 { continue }
+            let sx = x + dx
+            let sy = y + dy
+            if sx < 0 || sx >= width || sy < 0 || sy >= height { continue }
+            let neighbor = shader_read_texture(sx, sy)
+            let neighbor_shape = neighbor.w as i32
+            if shape_index == neighbor_shape { continue }
+            let neighbor_depth = rc_guide_depth(sx, sy, width)
+            let mix = 0.0
+            if shape_index != 0 && (neighbor_depth <= 0.0 || depth <= neighbor_depth) {
+                if center_coverage < 0.0 {
+                    center_coverage = sample_primitive_silhouette(r, shader_primitive((shape_index - 1) * shape_stride), cam, height as f32).coverage
+                }
+                mix = 1.0 - center_coverage
+            } else if neighbor_shape != 0 && (depth <= 0.0 || neighbor_depth < depth) {
+                mix = sample_primitive_silhouette(r, shader_primitive((neighbor_shape - 1) * shape_stride), cam, height as f32).coverage
+            }
+            mix = minimum(0.5, mix)
+            if mix > weight {
+                weight = mix
+                edge = neighbor
+            }
+        }
+    }
+    let resolved = blend_hdr(color, edge, weight)
+    return float4 { resolved.x, resolved.y, resolved.z, 1.0 }
 }
 
 fn cs_rc_filter() void {
@@ -767,7 +810,9 @@ fn cs_rc_filter() void {
     let width = shader_root_f32(2) as i32
     let height = shader_root_f32(3) as i32
     if x >= width || y >= height { return }
-    shader_write_texture(x, y, rc_filtered_color(x, y, width, height))
+    let color = rc_filtered_color(x, y, width, height)
+    if shader_root_f32(4) > 1.0 { color = rc_resolve_silhouette(x, y, width, height, color) }
+    shader_write_texture(x, y, color)
 }
 
 fn cs_rc_filter_preview() void {
@@ -776,7 +821,7 @@ fn cs_rc_filter_preview() void {
     let width = shader_root_f32(2) as i32
     let height = shader_root_f32(3) as i32
     if x >= width || y >= height { return }
-    let color = rc_filtered_color(x, y, width, height)
+    let color = rc_resolve_silhouette(x, y, width, height, rc_filtered_color(x, y, width, height))
     store_preview_rgb((y * width + x) * preview_rgb_stride, color)
     shader_write_texture(x, y, color)
 }

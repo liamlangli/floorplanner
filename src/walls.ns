@@ -10,17 +10,39 @@ struct wall_frame {
     winding: f32
 }
 
-fn room_wall(face: i32) wall_frame {
+fn wall_tangent(face: i32) float3 {
+    if face == left_wall || face == right_wall { return make_float3(0, 0, 1) }
+    return make_float3(1, 0, 0)
+}
+
+fn recess_wall_span(wall: wall_frame, face: i32, recess: corner_recess) wall_frame {
+    if recess.corner == 0 { return wall }
+    let x_side = recess_x_side(recess)
+    let z_side = recess_z_side(recess)
+    if (face == left_wall && x_side < 0.0) || (face == right_wall && x_side > 0.0) {
+        if z_side < 0.0 { wall.low = recess.z } else { wall.high = recess.z }
+    }
+    if (face == back_wall && z_side < 0.0) || (face == front_wall && z_side > 0.0) {
+        if x_side < 0.0 { wall.low = recess.x } else { wall.high = recess.x }
+    }
+    return wall
+}
+
+fn wall_for_room(face: i32, room: room_bounds) wall_frame {
+    let tangent = wall_tangent(face)
+    let wall = wall_frame { make_float3(0, 0, room.front), tangent, make_float3(0, 0, -1), room.left, room.right, 0.0, -1.0 }
     if face == left_wall {
-        return wall_frame { make_float3(room_left, 0, 0), make_float3(0, 0, 1), make_float3(1, 0, 0), room_back, room_front, 1.57079633, -1.0 }
+        wall = wall_frame { make_float3(room.left, 0, 0), tangent, make_float3(1, 0, 0), room.back, room.front, 1.57079633, -1.0 }
+    } else if face == right_wall {
+        wall = wall_frame { make_float3(room.right, 0, 0), tangent, make_float3(-1, 0, 0), room.back, room.front, 1.57079633, 1.0 }
+    } else if face == back_wall {
+        wall = wall_frame { make_float3(0, 0, room.back), tangent, make_float3(0, 0, 1), room.left, room.right, 0.0, 1.0 }
     }
-    if face == right_wall {
-        return wall_frame { make_float3(room_right, 0, 0), make_float3(0, 0, 1), make_float3(-1, 0, 0), room_back, room_front, 1.57079633, 1.0 }
-    }
-    if face == back_wall {
-        return wall_frame { make_float3(0, 0, room_back), make_float3(1, 0, 0), make_float3(0, 0, 1), room_left, room_right, 0.0, 1.0 }
-    }
-    return wall_frame { make_float3(0, 0, room_front), make_float3(1, 0, 0), make_float3(0, 0, -1), room_left, room_right, 0.0, -1.0 }
+    return recess_wall_span(recess_wall_span(wall, face, room.recess_a), face, room.recess_b)
+}
+
+fn room_wall(face: i32) wall_frame {
+    return wall_for_room(face, current_room())
 }
 
 fn wall_point(wall: wall_frame, u: f32, y: f32, inset: f32) float3 {

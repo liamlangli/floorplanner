@@ -24,17 +24,46 @@ lit window_margin = 0.20
 lit art_width = 1.37
 lit art_height = 0.83
 
-lit room_left = -3.0
-lit room_right = 3.0
-lit room_back = -2.35
-lit room_front = 2.35
+lit studio_width = 6.0
+lit studio_depth = 4.70
+let room_left = -studio_width * 0.5
+let room_right = studio_width * 0.5
+let room_back = -studio_depth * 0.5
+let room_front = studio_depth * 0.5
 let window_center = -0.185
 let window_wall = left_wall
 let art_wall = back_wall
-lit room_height = default_room_height
+let room_height = default_room_height
 let window_sill = 0.83
 let art_center = 0.22
 let art_y = 1.86
+let wall_finish = plaster
+let accent_finish = plaster
+let recess_a = corner_recess { 0.0, 0.0, 0 }
+let recess_b = corner_recess { 0.0, 0.0, 0 }
+
+lit partition_depth = 0.14
+lit partition_x = 0.75
+lit partition_z = -0.35
+
+struct room_partition {
+    along_z: bool,
+    position: f32,
+    low: f32,
+    high: f32,
+    door_low: f32,
+    door_high: f32
+}
+
+let partitions = [room_partition](0)
+
+fn set_room_size(width: f32, depth: f32, height: f32) {
+    room_left = -width * 0.5
+    room_right = width * 0.5
+    room_back = -depth * 0.5
+    room_front = depth * 0.5
+    room_height = height
+}
 
 // Furniture bounds are centered at the same anchors used by the render geometry.
 let home_x = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.20, 0.35, -1.99, 2.22, -2.32, 0.33]
@@ -46,6 +75,12 @@ let item_z = [f32](item_total)
 let item_yaw = [f32](item_total)
 
 fn init_plan() {
+    set_room_size(studio_width, studio_depth, default_room_height)
+    wall_finish = plaster
+    accent_finish = plaster
+    recess_a = corner_recess { 0.0, 0.0, 0 }
+    recess_b = corner_recess { 0.0, 0.0, 0 }
+    partitions = [room_partition](0)
     window_center = -0.185
     window_wall = left_wall
     art_wall = back_wall
@@ -81,41 +116,102 @@ fn mount_coordinate(item: i32) f32 {
     return art_center
 }
 
-fn constrain_window(u: f32) f32 {
-    let wall = room_wall(window_wall)
-    let margin = window_half_span + window_margin
-    return between(u, wall.low + margin, wall.high - margin)
+fn mount_margin(item: i32) f32 {
+    if item == window_item { return window_half_span + window_margin }
+    return 0.72
+}
+
+fn mount_on_interval(u: f32, low: f32, high: f32, margin: f32, best: f32) f32 {
+    if high - low < 2.0 * margin { return best }
+    let candidate = between(u, low + margin, high - margin)
+    if abs(candidate - u) < abs(best - u) { return candidate }
+    return best
+}
+
+lit unavailable_mount = 1000.0
+
+fn constrain_mount(item: i32, face: i32, u: f32) f32 {
+    let wall = room_wall(face)
+    let margin = mount_margin(item)
+    let low = wall.low
+    let best = unavailable_mount
+    // Each exterior face can meet at most one partition in the supported plans.
+    for index in 0 to partitions.size {
+        let divider = partitions[index]
+        let meets_wall = (divider.along_z && (face == back_wall || face == front_wall)) || (!divider.along_z && face == right_wall)
+        if !meets_wall || divider.position <= wall.low || divider.position >= wall.high { continue }
+        let half_depth = partition_depth * 0.5
+        best = mount_on_interval(u, low, divider.position - half_depth, margin, best)
+        low = divider.position + half_depth
+    }
+    return mount_on_interval(u, low, wall.high, margin, best)
+}
+
+fn fits_in_plan(x: f32, z: f32, hx: f32, hz: f32) bool {
+    if intersects_recess(recess_a, x, z, hx, hz) || intersects_recess(recess_b, x, z, hx, hz) { return false }
+    for index in 0 to partitions.size {
+        let divider = partitions[index]
+        let across = z
+        let along = x
+        let across_extent = hz
+        let along_extent = hx
+        if divider.along_z {
+            across = x
+            along = z
+            across_extent = hx
+            along_extent = hz
+        }
+        if abs(across - divider.position) >= across_extent + partition_depth * 0.5 { continue }
+        let low = along - along_extent
+        let high = along + along_extent
+        if low >= divider.high || high <= divider.low { continue }
+        if low < divider.door_low || high > divider.door_high { return false }
+    }
+    return true
+}
+
+fn furniture_limits(item: i32, yaw: f32) float2 {
+    let c = abs(cos(yaw as f64) as f32)
+    let s = abs(sin(yaw as f64) as f32)
+    let hx = (footprint_x[item] * c + footprint_z[item] * s) * 0.5 + 0.025
+    let hz = (footprint_x[item] * s + footprint_z[item] * c) * 0.5 + 0.025
+    return make_float2(hx, hz)
 }
 
 fn place_furniture(item: i32, x: f32, z: f32) bool {
-    let c = abs(cos(item_yaw[item] as f64) as f32)
-    let s = abs(sin(item_yaw[item] as f64) as f32)
-    let hx = (footprint_x[item] * c + footprint_z[item] * s) * 0.5 + 0.025
-    let hz = (footprint_x[item] * s + footprint_z[item] * c) * 0.5 + 0.025
-    let new_x = between(x, room_left + hx, room_right - hx)
-    let new_z = between(z, room_back + hz, room_front - hz)
-    let moved = new_x != item_x[item] || new_z != item_z[item]
-    item_x[item] = new_x
-    item_z[item] = new_z
-    return moved
+    let extent = furniture_limits(item, item_yaw[item])
+    let target_x = between(x, room_left + extent.x, room_right - extent.x)
+    let target_z = between(z, room_back + extent.y, room_front - extent.y)
+    let start_x = item_x[item]
+    let start_z = item_z[item]
+    if partitions.size == 0 && recess_a.corner == 0 && recess_b.corner == 0 {
+        item_x[item] = target_x
+        item_z[item] = target_z
+    } else {
+        // Follow the drag in short steps so a fast pointer cannot jump through a wall.
+        let dx = target_x - start_x
+        let dz = target_z - start_z
+        let steps = (maximum(abs(dx), abs(dz)) / 0.10) as i32 + 1
+        let step_x = abs(dx) / steps as f32
+        let step_z = abs(dz) / steps as f32
+        for step in 0 to steps {
+            let next_x = between(target_x, item_x[item] - step_x, item_x[item] + step_x)
+            let next_z = between(target_z, item_z[item] - step_z, item_z[item] + step_z)
+            if fits_in_plan(next_x, item_z[item], extent.x, extent.y) { item_x[item] = next_x }
+            if fits_in_plan(item_x[item], next_z, extent.x, extent.y) { item_z[item] = next_z }
+        }
+    }
+    return item_x[item] != start_x || item_z[item] != start_z
 }
 
 fn move_plan_item(item: i32, x: f32, z: f32) bool {
     if item >= sofa_item && item < art_item {
         return place_furniture(item, snap_plan(x), snap_plan(z))
     }
-    if item == art_item {
-        let previous = art_center
-        let wall = room_wall(art_wall)
-        let coordinate = dot3(make_float3(x, 0, z), wall.tangent)
-        art_center = between(snap_plan(coordinate), wall.low + 0.72, wall.high - 0.72)
-        return art_center != previous
-    }
-    if item == window_item {
-        let previous = window_center
-        let coordinate = dot3(make_float3(x, 0, z), room_wall(window_wall).tangent)
-        window_center = constrain_window(snap_plan(coordinate))
-        return window_center != previous
+    if mounted_on_wall(item) {
+        let face = mounting_wall(item)
+        let coordinate = dot3(make_float3(x, 0, z), wall_tangent(face))
+        return move_wall_coordinate(item, face, coordinate)
     }
 
     return false
@@ -131,8 +227,13 @@ fn rotate_piece(item: i32, angle: f32) bool {
     let snapped = (floor((angle / step + 0.5) as f64) as f32) * step
     let wrapped = fraction(snapped / (2.0 * 3.14159265)) * (2.0 * 3.14159265)
     if abs(wrapped - item_yaw[item]) < 0.0001 { return false }
+    let extent = furniture_limits(item, wrapped)
+    let x = between(item_x[item], room_left + extent.x, room_right - extent.x)
+    let z = between(item_z[item], room_back + extent.y, room_front - extent.y)
+    if !fits_in_plan(x, z, extent.x, extent.y) { return false }
     item_yaw[item] = wrapped
-    place_furniture(item, item_x[item], item_z[item])
+    item_x[item] = x
+    item_z[item] = z
     return true
 }
 
@@ -150,13 +251,24 @@ fn move_plan_height(item: i32, y: f32) bool {
     return false
 }
 
+fn move_wall_coordinate(item: i32, face: i32, u: f32) bool {
+    let coordinate = constrain_mount(item, face, snap_plan(u))
+    if coordinate == unavailable_mount { return false }
+    let changed = mounting_wall(item) != face || mount_coordinate(item) != coordinate
+    if item == window_item {
+        window_wall = face
+        window_center = coordinate
+    } else {
+        art_wall = face
+        art_center = coordinate
+    }
+    return changed
+}
+
 fn move_wall_mount(item: i32, face: i32, u: f32, y: f32) bool {
     if !mounted_on_wall(item) || !is_room_wall(face) { return false }
-    let changed_wall = mounting_wall(item) != face
-    if item == window_item { window_wall = face } else { art_wall = face }
-    let wall = room_wall(face)
-    let point = wall_point(wall, u, y, 0)
-    let moved = move_plan_item(item, point.x, point.z)
+    let moved = move_wall_coordinate(item, face, u)
+    if mounting_wall(item) != face { return false }
     let raised = move_plan_height(item, y)
-    return changed_wall || moved || raised
+    return moved || raised
 }

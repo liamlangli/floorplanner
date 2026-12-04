@@ -101,15 +101,19 @@ fn ground_haze(distance: f32) f32 {
 }
 
 fn inside_room(p: float3, room: room_bounds) bool {
-    return p.x > room.left && p.x < room.right && p.z > room.back && p.z < room.front && p.y > 0.0 && p.y < room.top
+    return p.y > 0.0 && p.y < room.top && in_floor_plan(room, p.x, p.z)
 }
 
 fn sun_radiance(night: f32) float3 {
     return mul3(make_float3(4.7, 3.60, 2.43), 1.0 - night)
 }
 
-fn ceiling_emission(night: f32) float3 {
-    return mul3(make_float3(48.0, 31.0, 16.0), night)
+fn ceiling_emission(night: f32, room: room_bounds) float3 {
+    let light = mul3(make_float3(48.0, 31.0, 16.0), night)
+    if room.partition_count > 0 {
+        light = add3(light, mul3(make_float3(15.0, 12.5, 10.0), 1.0 - night))
+    }
+    return light
 }
 
 fn ceiling_light_pdf(distance2: f32, direction: float3) f32 {
@@ -121,14 +125,15 @@ struct ceiling_sample {
     pdf: f32
 }
 
-fn sample_ceiling(o: float3, normal: float3, u: f32, v: f32, room: room_bounds, count: i32, excluded: i32) ceiling_sample {
+fn sample_ceiling(o: float3, normal: float3, u: f32, v: f32, room: room_bounds, fixture: i32, count: i32, excluded: i32) ceiling_sample {
     let empty = ceiling_sample { make_float3(0.0, 1.0, 0.0), 0.0 }
     let y = room.top - ceiling_light_drop
     if o.y >= y || !inside_room(o, room) { return empty }
     let radius = ceiling_light_radius * unit_sqrt(u)
     let angle = 2.0 * pi * v
-    let x = (room.left + room.right) * 0.5 + radius * (cos(angle as f64) as f32)
-    let z = (room.back + room.front) * 0.5 + radius * (sin(angle as f64) as f32)
+    let center = ceiling_fixture_center(room, fixture)
+    let x = center.x + radius * (cos(angle as f64) as f32)
+    let z = center.y + radius * (sin(angle as f64) as f32)
     let point = make_float3(x, y, z)
     let delta = sub3(point, o)
     let dist2 = dot3(delta, delta)
@@ -141,7 +146,7 @@ fn sample_ceiling(o: float3, normal: float3, u: f32, v: f32, room: room_bounds, 
 }
 
 fn window_pdf(o: float3, d: float3, room: room_bounds) f32 {
-    let wall = room_wall(room.window_face)
+    let wall = wall_for_room(room.window_face, room)
     let facing = dot3(d, wall.inward)
     if facing >= -0.00001 || !inside_room(o, room) { return 0.0 }
     let t = dot3(sub3(wall.origin, o), wall.inward) / facing
@@ -164,7 +169,7 @@ fn intersect_render_scene(r: ray, hidden: i32, excluded: i32) hit {
 
 fn sample_window(o: float3, geom_normal: float3, view_dir: float3, m: material, u: f32, v: f32, room: room_bounds, mis: bool, excluded: i32, night: f32) float3 {
     let darkness = make_float3(0, 0, 0)
-    let wall = room_wall(room.window_face)
+    let wall = wall_for_room(room.window_face, room)
     let point = wall_point(wall, room.window_center + (2.0 * v - 1.0) * window_half_span, room.sill + window_height * u, 0.0)
     let delta = sub3(point, o)
     let distance_squared = dot3(delta, delta)
@@ -214,6 +219,9 @@ fn trace_path(camera_ray: ray, pixel: u32, index: u32, hidden: i32, room: room_b
     let depth = 0.0
     let last_pdf = 0.0
     let night = shader_root_f32(35)
+    let lamp_count = room.partition_count + 1
+    let lamp_emission = ceiling_emission(night, room)
+    let lamps_active = night > 0.0 || room.partition_count > 0
     for bounce in 0 to vertices {
         let primary_mask = 0
         if bounce == 0 { primary_mask = hidden }
@@ -237,10 +245,13 @@ fn trace_path(camera_ray: ray, pixel: u32, index: u32, hidden: i32, room: room_b
             }
         }
         if bounce == 0 { depth = h.distance }
-        if h.finish == ceiling_diffuser && r.direction.y > 0.0 && night > 0.0 {
+        if h.finish == ceiling_diffuser && r.direction.y > 0.0 && lamps_active {
             let weight = 1.0
-            if bounce > 0 { weight = power_heuristic(last_pdf, ceiling_light_pdf(h.distance * h.distance, r.direction)) }
-            color = add3(color, mul3(hadamard3(throughput, ceiling_emission(night)), weight))
+            if bounce > 0 {
+                let lamp_pdf = ceiling_light_pdf(h.distance * h.distance, r.direction) / lamp_count as f32
+                weight = power_heuristic(last_pdf, lamp_pdf)
+            }
+            color = add3(color, mul3(hadamard3(throughput, lamp_emission), weight))
         }
         let point = add3(r.origin, mul3(r.direction, h.distance))
         let n = h.normal
@@ -257,15 +268,17 @@ fn trace_path(camera_ray: ray, pixel: u32, index: u32, hidden: i32, room: room_b
             let window_u = bounce_sample(pixel, index, bounce, 2u, 4020386219u)
             let window_v = bounce_sample(pixel, index, bounce, 3u, 2531763745u)
             light = add3(light, sample_window(o, n, view_dir, m, window_u, window_v, room, continues, excluded, night))
-            if night > 0.0 {
+            if lamps_active {
                 let lamp_u = bounce_sample(pixel, index, bounce, 8u, 2591803971u)
                 let lamp_v = bounce_sample(pixel, index, bounce, 9u, 2774212171u)
-                let lamp = sample_ceiling(o, n, lamp_u, lamp_v, room, shader_root_f32(8) as i32, excluded)
-                if lamp.pdf > 0.0 {
+                let choice = lamp_u * lamp_count as f32
+                let lamp = sample_ceiling(o, n, fraction(choice), lamp_v, room, choice as i32, shader_root_f32(8) as i32, excluded)
+                let lamp_pdf = lamp.pdf / lamp_count as f32
+                if lamp_pdf > 0.0 {
                     let bsdf = surface_brdf(m, view_dir, lamp.direction)
                     let weight = 1.0
-                    if continues { weight = power_heuristic(lamp.pdf, bsdf.pdf) }
-                    let value = mul3(hadamard3(ceiling_emission(night), bsdf.value), clamp_unit(dot3(m.normal, lamp.direction)) * weight / lamp.pdf)
+                    if continues { weight = power_heuristic(lamp_pdf, bsdf.pdf) }
+                    let value = mul3(hadamard3(lamp_emission, bsdf.value), clamp_unit(dot3(m.normal, lamp.direction)) * weight / lamp_pdf)
                     light = add3(light, value)
                 }
             }
@@ -295,13 +308,29 @@ fn trace_path(camera_ray: ray, pixel: u32, index: u32, hidden: i32, room: room_b
 lit viewport_sample_limit = 512
 lit motion_sample_batch = 3
 lit motion_sample_limit = 6
+lit mobile_render_max_edge = 1200
+lit mobile_render_max_pixels = 540000
+lit mobile_trace_sample_budget = 240000
+
+struct render_extent {
+    width: i32,
+    height: i32
+}
 
 fn viewport_trace_extent(pixels: i32) i32 {
     return pixels - pixels / 3
 }
 
-fn motion_trace_extent(pixels: i32) i32 {
-    return (pixels + 2) / 3
+fn viewport_render_extent(width: i32, height: i32, mobile: bool) render_extent {
+    let w = viewport_trace_extent(width)
+    let h = viewport_trace_extent(height)
+    if !mobile { return render_extent { w, h } }
+    let long_edge = maximum(w as f32, h as f32)
+    let area = (w as f32) * (h as f32)
+    let edge_scale = mobile_render_max_edge as f32 / long_edge
+    let area_scale = unit_sqrt(mobile_render_max_pixels as f32 / area)
+    let scale = minimum(1.0, minimum(edge_scale, area_scale))
+    return render_extent { maximum(1.0, (w as f32) * scale) as i32, maximum(1.0, (h as f32) * scale) as i32 }
 }
 
 fn viewport_sample_batch(samples: i32) i32 {
@@ -309,17 +338,22 @@ fn viewport_sample_batch(samples: i32) i32 {
     return minimum(4.0, (viewport_sample_limit - samples) as f32) as i32
 }
 
-fn trace_rows_per_dispatch(width: i32, height: i32) i32 {
-    let rows = 900000 / width
+fn trace_rows_per_dispatch(width: i32, height: i32, batch: i32, mobile: bool) i32 {
+    let budget = 900000
+    if mobile { budget = mobile_trace_sample_budget }
+    let rows = budget / (width * batch)
     if rows < 1 { return 1 }
     if rows > height { return height }
     return rows
 }
 
 fn render_room() room_bounds {
+    let a = corner_recess { shader_root_f32(37), shader_root_f32(38), shader_root_f32(39) as i32 }
+    let b = corner_recess { shader_root_f32(40), shader_root_f32(41), shader_root_f32(42) as i32 }
     return room_bounds {
         shader_root_f32(10), shader_root_f32(11), shader_root_f32(12), shader_root_f32(13),
-        shader_root_f32(14), shader_root_f32(22), shader_root_f32(23), shader_root_f32(28) as i32
+        shader_root_f32(14), shader_root_f32(22), shader_root_f32(23), shader_root_f32(28) as i32,
+        shader_root_f32(36) as i32, a, b
     }
 }
 

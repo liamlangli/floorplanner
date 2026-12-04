@@ -163,6 +163,112 @@ fn intersect_primitive(world: ray, object: primitive, best: hit) hit {
     return hit { distance, rotate_y(normal, c, s), object.finish, 0 }
 }
 
+struct silhouette_sample {
+    coverage: f32,
+    depth: f32,
+    point: float3,
+    normal: float3
+}
+
+fn primitive_silhouette_distance(p: float3, core: float3, object: primitive) f32 {
+    let q = sub3(vabs(p), core)
+    if object.finish == ceiling_fixture {
+        let radial = unit_sqrt(p.x * p.x + p.z * p.z)
+        q = make_float3(radial - object.extent.x, abs(p.y) - object.extent.y, 0.0)
+        let outside = axis_max(q, 0.0)
+        return unit_sqrt(dot3(outside, outside)) + minimum(maximum(q.x, q.y), 0.0)
+    }
+    let outside = axis_max(q, 0.0)
+    return unit_sqrt(dot3(outside, outside)) + minimum(max3(q), 0.0) - object.bevel
+}
+
+fn sample_primitive_silhouette(r: ray, object: primitive, cam: camera, height: f32) silhouette_sample {
+    let origin = rotate_y(sub3(r.origin, object.center), object.cosine, -object.sine)
+    let direction = rotate_y(r.direction, object.cosine, -object.sine)
+    let radius = unit_sqrt(dot3(object.extent, object.extent))
+    let pixel_scale = 2.0 * cam.spread * dot3(r.direction, cam.forward) / height
+    let pad = maximum(0.0001, (dot3(mul3(origin, -1.0), direction) + radius) * pixel_scale)
+    let padded = add3(object.extent, make_float3(pad, pad, pad))
+    let interval = bounds(origin, inverse_direction(direction), mul3(padded, -1.0), padded)
+    if !intersects(interval, 1000.0) { return silhouette_sample { 0.0, 1000.0, r.origin, cam.forward } }
+
+    let lo = maximum(0.00015, interval.near)
+    let hi = interval.far
+    let t = lo
+    let distance = 0.0
+    let normal = make_float3(0, 1, 0)
+    if object.bevel < 0.0 {
+        let inv = make_float3(1.0 / object.extent.x, 1.0 / object.extent.y, 1.0 / object.extent.z)
+        let o = hadamard3(origin, inv)
+        let d = hadamard3(direction, inv)
+        t = between(-dot3(o, d) / dot3(d, d), lo, hi)
+        let q = add3(o, mul3(d, t))
+        let length = unit_sqrt(dot3(q, q))
+        let gradient = hadamard3(q, inv)
+        let gradient_length = unit_sqrt(dot3(gradient, gradient))
+        if gradient_length < 0.00001 {
+            return silhouette_sample { 1.0, t, add3(r.origin, mul3(r.direction, t)), cam.forward }
+        }
+        distance = (length - 1.0) * length / gradient_length
+        normal = mul3(gradient, 1.0 / gradient_length)
+    } else {
+        let core = sub3(object.extent, make_float3(object.bevel, object.bevel, object.bevel))
+        // Minimize the convex SDF along the ray to find the projected silhouette.
+        let a = blend(lo, hi, 0.38196601)
+        let b = blend(lo, hi, 0.61803399)
+        let da = primitive_silhouette_distance(add3(origin, mul3(direction, a)), core, object)
+        let db = primitive_silhouette_distance(add3(origin, mul3(direction, b)), core, object)
+        for step in 0 to 20 {
+            if da < db {
+                hi = b
+                b = a
+                db = da
+                a = blend(lo, hi, 0.38196601)
+                da = primitive_silhouette_distance(add3(origin, mul3(direction, a)), core, object)
+            } else {
+                lo = a
+                a = b
+                da = db
+                b = blend(lo, hi, 0.61803399)
+                db = primitive_silhouette_distance(add3(origin, mul3(direction, b)), core, object)
+            }
+        }
+        t = (lo + hi) * 0.5
+        let p = add3(origin, mul3(direction, t))
+        distance = primitive_silhouette_distance(p, core, object)
+        normal = box_normal(p, core)
+        if object.finish == ceiling_fixture {
+            let radial = unit_sqrt(p.x * p.x + p.z * p.z)
+            let side = make_float3(p.x / maximum(radial, 0.00001), 0, p.z / maximum(radial, 0.00001))
+            let cap = make_float3(0, 1, 0)
+            if p.y < 0.0 { cap.y = -1.0 }
+            let qx = radial - object.extent.x
+            let qy = abs(p.y) - object.extent.y
+            normal = cap
+            if qx > qy { normal = side }
+            if qx > 0.0 && qy > 0.0 { normal = normalize3(add3(mul3(side, qx), mul3(cap, qy))) }
+        }
+    }
+    let world_normal = rotate_y(normal, object.cosine, object.sine)
+    let footprint = pixel_scale * t * (abs(dot3(world_normal, cam.right)) + abs(dot3(world_normal, cam.up)))
+    let coverage = clamp_unit(0.5 - distance / maximum(0.00001, footprint))
+    let point = sub3(add3(r.origin, mul3(r.direction, t)), mul3(world_normal, distance))
+    return silhouette_sample { coverage, t, point, world_normal }
+}
+
+lit scene_root_bytes = 176
+
+lit front_left_corner = 1
+lit front_right_corner = 2
+lit back_left_corner = 3
+lit back_right_corner = 4
+
+struct corner_recess {
+    x: f32,
+    z: f32,
+    corner: i32
+}
+
 struct room_bounds {
     left: f32,
     right: f32,
@@ -171,7 +277,39 @@ struct room_bounds {
     window_center: f32,
     top: f32,
     sill: f32,
-    window_face: i32
+    window_face: i32,
+    partition_count: i32,
+    recess_a: corner_recess,
+    recess_b: corner_recess
+}
+
+fn recess_x_side(recess: corner_recess) f32 {
+    if recess.corner == front_left_corner || recess.corner == back_left_corner { return -1.0 }
+    return 1.0
+}
+
+fn recess_z_side(recess: corner_recess) f32 {
+    if recess.corner == back_left_corner || recess.corner == back_right_corner { return -1.0 }
+    return 1.0
+}
+
+fn intersects_recess(recess: corner_recess, x: f32, z: f32, hx: f32, hz: f32) bool {
+    return recess.corner != 0 && (x - recess.x) * recess_x_side(recess) + hx > 0.0 &&
+        (z - recess.z) * recess_z_side(recess) + hz > 0.0
+}
+
+fn in_floor_plan(room: room_bounds, x: f32, z: f32) bool {
+    return x >= room.left && x <= room.right && z >= room.back && z <= room.front &&
+        !intersects_recess(room.recess_a, x, z, 0.0, 0.0) && !intersects_recess(room.recess_b, x, z, 0.0, 0.0)
+}
+
+fn recess_cut_mask(eye: float3, recess: corner_recess) i32 {
+    if !intersects_recess(recess, eye.x, eye.z, 0.0, 0.0) { return 0 }
+    let side_wall = right_wall
+    let end_wall = front_wall
+    if recess_x_side(recess) < 0.0 { side_wall = left_wall }
+    if recess_z_side(recess) < 0.0 { end_wall = back_wall }
+    return face_bit(side_wall) | face_bit(end_wall)
 }
 
 fn face_bit(face: i32) i32 {
@@ -186,7 +324,7 @@ fn camera_cut_mask(eye: float3, room: room_bounds) i32 {
     if eye.z < room.back { mask = mask | face_bit(back_wall) }
     if eye.y > room.top { mask = mask | face_bit(ceiling_cut) }
     if eye.y < 0.0 { mask = mask | face_bit(floor_cut) }
-    return mask
+    return mask | recess_cut_mask(eye, room.recess_a) | recess_cut_mask(eye, room.recess_b)
 }
 
 fn visible_to_ray(face: i32, hidden: i32) bool {
@@ -208,6 +346,10 @@ fn intersect_scene_surface(r: ray, limit: f32, hidden: i32, any_hit: bool, count
 lit ground_height = -0.284
 
 fn intersect_scene_excluding(r: ray, limit: f32, hidden: i32, any_hit: bool, count: i32, record_item: bool, excluded: i32) hit {
+    return intersect_scene_tagged(r, limit, hidden, any_hit, count, record_item, excluded, false)
+}
+
+fn intersect_scene_tagged(r: ray, limit: f32, hidden: i32, any_hit: bool, count: i32, record_item: bool, excluded: i32, record_shape: bool) hit {
     let closest = hit { limit, make_float3(0, 1, 0), 0, 0 }
     let inverse = inverse_direction(r.direction)
     for group in 0 to count {
@@ -222,7 +364,10 @@ fn intersect_scene_excluding(r: ray, limit: f32, hidden: i32, any_hit: bool, cou
             if hidden != 0 && !visible_to_ray(shader_buffer_f32(0, slot + 10) as i32, hidden) { continue }
             let previous_distance = closest.distance
             closest = intersect_primitive(r, shader_primitive(slot), closest)
-            if record_item && closest.distance < previous_distance { closest.item = shader_buffer_f32(0, slot + 11) as i32 }
+            if closest.distance < previous_distance {
+                if record_item { closest.item = shader_buffer_f32(0, slot + 11) as i32 }
+                if record_shape { closest.item = i + 1 }
+            }
             if any_hit && closest.finish != 0 { return closest }
         }
     }

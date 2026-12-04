@@ -27,6 +27,13 @@ lit canvas = 18
 lit sky_dome = 19
 lit ceiling_fixture = 20
 lit ceiling_diffuser = 21
+lit sage_paint = 22
+lit honey_paint = 23
+lit blue_paint = 24
+lit blush_paint = 25
+lit striped_wallpaper = 26
+lit glazed_tiles = 27
+lit botanical_wallpaper = 28
 lit ceiling_light_drop = 0.066
 lit ceiling_light_radius = 0.275
 
@@ -121,7 +128,12 @@ fn solid_wall(face: i32) {
     let length = wall.high - wall.low
     let middle = (wall.low + wall.high) * 0.5
     if face == back_wall || face == front_wall { length = length + 2.0 * wall_depth }
-    wall_box(face, middle, room_height * 0.5, -wall_depth * 0.5, length, room_height, wall_depth, 0.012, plaster)
+    wall_box(face, middle, room_height * 0.5, -wall_depth * 0.5, length, room_height, wall_depth, 0.012, exterior_wall_finish(face))
+}
+
+fn exterior_wall_finish(face: i32) i32 {
+    if face == front_wall || face == back_wall { return accent_finish }
+    return wall_finish
 }
 
 fn window_wall_geometry() {
@@ -141,10 +153,11 @@ fn window_wall_geometry() {
     let top = window_sill + window_height
     let mid = window_sill + window_height * 0.5
     let inset = -wall_depth * 0.5
-    wall_box(face, center, window_sill * 0.5, inset, length, window_sill, wall_depth, 0.0, plaster)
-    wall_box(face, center, (top + room_height) * 0.5, inset, length, room_height - top, wall_depth, 0.0, plaster)
-    wall_box(face, (low + opening_start) * 0.5, mid, inset, opening_start - low, window_height, wall_depth, 0.0, plaster)
-    wall_box(face, (high + opening_end) * 0.5, mid, inset, high - opening_end, window_height, wall_depth, 0.0, plaster)
+    let finish = exterior_wall_finish(face)
+    wall_box(face, center, window_sill * 0.5, inset, length, window_sill, wall_depth, 0.0, finish)
+    wall_box(face, center, (top + room_height) * 0.5, inset, length, room_height - top, wall_depth, 0.0, finish)
+    wall_box(face, (low + opening_start) * 0.5, mid, inset, opening_start - low, window_height, wall_depth, 0.0, finish)
+    wall_box(face, (high + opening_end) * 0.5, mid, inset, high - opening_end, window_height, wall_depth, 0.0, finish)
     shape_item = window_item
     wall_box(face, window_center, window_sill + 0.024, -0.035, span + 0.14, 0.048, 0.32, 0.009, travertine)
     wall_box(face, window_center, top - 0.023, inset, span, 0.046, 0.13, 0.007, frame_white)
@@ -155,21 +168,131 @@ fn window_wall_geometry() {
     wall_box(face, window_center, mid, inset, span, 0.043, 0.12, 0.006, frame_white)
 }
 
+fn partition_panel(divider: room_partition, low: f32, high: f32, bottom: f32, top: f32, finish: i32, cut: i32) {
+    let middle = (low + high) * 0.5
+    let y = (bottom + top) * 0.5
+    if divider.along_z {
+        shape(divider.position, y, middle, partition_depth, top - bottom, high - low, 0.0, 0.0, finish, cut)
+    } else {
+        shape(middle, y, divider.position, high - low, top - bottom, partition_depth, 0.0, 0.0, finish, cut)
+    }
+}
+
+fn partition_geometry(divider: room_partition, finish: i32) {
+    // Keep the section below eye level visible when the ceiling is cut away.
+    let section_height = 0.68
+    partition_panel(divider, divider.low, divider.door_low, 0.0, section_height, finish, 0)
+    partition_panel(divider, divider.door_high, divider.high, 0.0, section_height, finish, 0)
+    partition_panel(divider, divider.low, divider.door_low, section_height, room_height, finish, ceiling_cut)
+    partition_panel(divider, divider.door_high, divider.high, section_height, room_height, finish, ceiling_cut)
+    partition_panel(divider, divider.door_low, divider.door_high, 2.15, room_height, finish, ceiling_cut)
+}
+
+fn ceiling_fixture_center(room: room_bounds, index: i32) float2 {
+    let x = (room.left + room.right) * 0.5
+    let z = (room.back + room.front) * 0.5
+    if room.partition_count == 0 { return make_float2(x, z) }
+    if index == 0 { return make_float2((room.left + partition_x) * 0.5, z) }
+    x = (partition_x + room.right) * 0.5
+    if room.partition_count == 2 {
+        if index == 1 { z = (room.back + partition_z) * 0.5 }
+        if index == 2 { z = (partition_z + room.front) * 0.5 }
+    }
+    return make_float2(x, z)
+}
+
+fn room_slab(low_x: f32, high_x: f32, low_z: f32, high_z: f32, beveled: bool) {
+    let cx = (low_x + high_x) * 0.5
+    let cz = (low_z + high_z) * 0.5
+    let width = high_x - low_x
+    let depth = high_z - low_z
+    if beveled {
+        shape(cx - 0.065, -0.14, cz - 0.065, width + 0.19, 0.27, depth + 0.19, 0.028, 0, shell, floor_cut)
+        shape(cx, -0.023, cz, width + 0.03, 0.056, depth + 0.03, 0.012, 0, oak, floor_cut)
+        shape(cx, room_height + 0.09, cz, width + 0.30, 0.18, depth + 0.30, 0.010, 0, plaster, ceiling_cut)
+    } else {
+        shape(cx, -0.14, cz, width + 0.24, 0.27, depth + 0.24, 0.0, 0, shell, floor_cut)
+        shape(cx, -0.023, cz, width + 0.03, 0.056, depth + 0.03, 0.0, 0, oak, floor_cut)
+        shape(cx, room_height + 0.09, cz, width + 0.30, 0.18, depth + 0.30, 0.0, 0, plaster, ceiling_cut)
+    }
+}
+
+fn room_slab_strip(low: f32, high: f32, room: room_bounds) {
+    let middle = (low + high) * 0.5
+    let front = room.front
+    let back = room.back
+    let recesses = [room.recess_a, room.recess_b]
+    for index in 0 to recesses.size {
+        let recess = recesses[index]
+        if recess.corner == 0 || (middle - recess.x) * recess_x_side(recess) <= 0.0 { continue }
+        if recess_z_side(recess) > 0.0 { front = recess.z } else { back = recess.z }
+    }
+    room_slab(low, high, back, front, false)
+}
+
+fn build_room_slabs(room: room_bounds) {
+    if room.recess_a.corner == 0 {
+        room_slab(room.left, room.right, room.back, room.front, true)
+    } else if room.recess_b.corner == 0 {
+        room_slab_strip(room.left, room.recess_a.x, room)
+        room_slab_strip(room.recess_a.x, room.right, room)
+    } else {
+        let first = minimum(room.recess_a.x, room.recess_b.x)
+        let second = maximum(room.recess_a.x, room.recess_b.x)
+        room_slab_strip(room.left, first, room)
+        room_slab_strip(first, second, room)
+        room_slab_strip(second, room.right, room)
+    }
+}
+
+fn recess_walls(room: room_bounds, recess: corner_recess) {
+    if recess.corner == 0 { return }
+    let x_side = recess_x_side(recess)
+    let z_side = recess_z_side(recess)
+    let x_end = room.right
+    let z_end = room.front
+    let side_wall = right_wall
+    let end_wall = front_wall
+    if x_side < 0.0 {
+        x_end = room.left
+        side_wall = left_wall
+    }
+    if z_side < 0.0 {
+        z_end = room.back
+        end_wall = back_wall
+    }
+    let x = recess.x + x_side * wall_depth * 0.5
+    let z = recess.z + z_side * wall_depth * 0.5
+    let side_len = abs(z_end - recess.z)
+    let end_len = abs(x_end - recess.x)
+    let side_center = (z_end + recess.z) * 0.5
+    let end_center = (x_end + recess.x) * 0.5
+    shape(x, room.top * 0.5, side_center, wall_depth, room.top, side_len, 0.0, 0.0, exterior_wall_finish(side_wall), side_wall)
+    shape(end_center, room.top * 0.5, z, end_len, room.top, wall_depth, 0.0, 0.0, exterior_wall_finish(end_wall), end_wall)
+    shape(recess.x - x_side * 0.018, 0.054, side_center, 0.036, 0.108, side_len, 0.006, 0.0, frame_white, side_wall)
+    shape(end_center, 0.054, recess.z - z_side * 0.018, end_len, 0.108, 0.036, 0.006, 0.0, frame_white, end_wall)
+}
+
 fn architecture() {
     start_group()
-    let cx = (room_left + room_right) * 0.5
-    let cz = (room_back + room_front) * 0.5
-    let width = room_right - room_left
-    let depth = room_front - room_back
-    shape(cx - 0.065, -0.14, cz - 0.065, width + 0.19, 0.27, depth + 0.19, 0.028, 0, shell, floor_cut)
-    shape(cx, -0.023, cz, width + 0.03, 0.056, depth + 0.03, 0.012, 0, oak, floor_cut)
-    shape(cx, room_height + 0.09, cz, width + 0.30, 0.18, depth + 0.30, 0.010, 0, plaster, ceiling_cut)
-    shape(cx, room_height - ceiling_light_drop * 0.5, cz, 0.62, ceiling_light_drop, 0.62, 0.0, 0.0, ceiling_fixture, ceiling_cut)
+    let room = current_room()
+    build_room_slabs(room)
+    recess_walls(room, room.recess_a)
+    recess_walls(room, room.recess_b)
+    for index in 0 to room.partition_count + 1 {
+        let center = ceiling_fixture_center(room, index)
+        shape(center.x, room_height - ceiling_light_drop * 0.5, center.y, 0.62, ceiling_light_drop, 0.62, 0.0, 0.0, ceiling_fixture, ceiling_cut)
+    }
     for face in front_wall to left_wall + 1 {
         if !is_room_wall(face) { continue }
         if face != window_wall { solid_wall(face) }
         let wall = room_wall(face)
         wall_box(face, (wall.low + wall.high) * 0.5, 0.054, 0.018, wall.high - wall.low - 0.01, 0.108, 0.036, 0.006, frame_white)
+    }
+    for index in 0 to partitions.size {
+        let finish = accent_finish
+        if index > 0 { finish = sage_paint }
+        partition_geometry(partitions[index], finish)
     }
     shape_item = art_item
     wall_box(art_wall, art_center, art_y, 0.035, art_width, art_height, 0.067, 0.012, walnut)

@@ -7,7 +7,7 @@ struct selection {
 }
 
 fn current_room() room_bounds {
-    return room_bounds { room_left, room_right, room_back, room_front, window_center, room_height, window_sill, window_wall }
+    return room_bounds { room_left, room_right, room_back, room_front, window_center, room_height, window_sill, window_wall, partitions.size, recess_a, recess_b }
 }
 
 fn hit_point(r: ray, distance: f32) float3 {
