@@ -74,14 +74,70 @@ fn sample_brdf(m: material, view_dir: float3, u: f32, v: f32, selector: f32) flo
     return sub3(mul3(half_vector, 2.0 * dot3(view_dir, half_vector)), view_dir)
 }
 
-fn skylight(d: float3) float3 {
-    let up = unit_sqrt(clamp_unit(d.y))
-    if d.y < 0.0 { return make_float3(0.20, 0.175, 0.145) }
-    return add3(make_float3(1.78, 1.92, 2.09), mul3(make_float3(0.98, 1.37, 2.15), up))
+lit sky_dome_radius = 256.0
+
+fn sky_dome_distance(r: ray) f32 {
+    // Render rays are normalized and start inside the dome. Use the outward root.
+    let offset = sub3(r.origin, make_float3(0.0, ground_height, 0.0))
+    let b = dot3(offset, r.direction)
+    return unit_sqrt(b * b + sky_dome_radius * sky_dome_radius - dot3(offset, offset)) - b
+}
+
+fn sky_dome_radiance(r: ray, distance: f32, night: f32) float3 {
+    let elevation = (r.origin.y - ground_height + r.direction.y * distance) / sky_dome_radius
+    let horizon = make_float3(1.55, 1.63, 1.70)
+    let zenith = make_float3(2.76, 3.29, 4.24)
+    let below = make_float3(0.20, 0.175, 0.145)
+    let day_color = add3(horizon, mul3(sub3(zenith, horizon), unit_sqrt(elevation * (2.0 - elevation))))
+    if elevation < 0.0 {
+        day_color = add3(horizon, mul3(sub3(below, horizon), smooth_unit(-elevation / 0.16)))
+    }
+    let night_color = mul3(make_float3(0.032, 0.052, 0.105), 1.0 - 0.64 * smooth_unit(abs(elevation)))
+    return add3(mul3(day_color, 1.0 - night), mul3(night_color, night))
+}
+
+fn ground_haze(distance: f32) f32 {
+    return smooth_unit((distance - 24.0) / 136.0)
 }
 
 fn inside_room(p: float3, room: room_bounds) bool {
     return p.x > room.left && p.x < room.right && p.z > room.back && p.z < room.front && p.y > 0.0 && p.y < room.top
+}
+
+fn sun_radiance(night: f32) float3 {
+    return mul3(make_float3(4.7, 3.60, 2.43), 1.0 - night)
+}
+
+fn ceiling_emission(night: f32) float3 {
+    return mul3(make_float3(48.0, 31.0, 16.0), night)
+}
+
+fn ceiling_light_pdf(distance2: f32, direction: float3) f32 {
+    return distance2 / (pi * ceiling_light_radius * ceiling_light_radius * maximum(direction.y, 0.00001))
+}
+
+struct ceiling_sample {
+    direction: float3,
+    pdf: f32
+}
+
+fn sample_ceiling(o: float3, normal: float3, u: f32, v: f32, room: room_bounds, count: i32, excluded: i32) ceiling_sample {
+    let empty = ceiling_sample { make_float3(0.0, 1.0, 0.0), 0.0 }
+    let y = room.top - ceiling_light_drop
+    if o.y >= y || !inside_room(o, room) { return empty }
+    let radius = ceiling_light_radius * unit_sqrt(u)
+    let angle = 2.0 * pi * v
+    let x = (room.left + room.right) * 0.5 + radius * (cos(angle as f64) as f32)
+    let z = (room.back + room.front) * 0.5 + radius * (sin(angle as f64) as f32)
+    let point = make_float3(x, y, z)
+    let delta = sub3(point, o)
+    let dist2 = dot3(delta, delta)
+    if dist2 < 0.000001 { return empty }
+    let distance = unit_sqrt(dist2)
+    let d = mul3(delta, 1.0 / distance)
+    if dot3(normal, d) <= 0.0 { return empty }
+    if intersect_scene_excluding(ray { o, d }, distance - 0.001, 0, true, count, false, excluded).finish != 0 { return empty }
+    return ceiling_sample { d, ceiling_light_pdf(dist2, d) }
 }
 
 fn window_pdf(o: float3, d: float3, room: room_bounds) f32 {
@@ -99,7 +155,14 @@ fn intersect_trace_scene(r: ray, limit: f32, hidden: i32, any_hit: bool, exclude
     return intersect_scene_excluding(r, limit, hidden, any_hit, shader_root_f32(8) as i32, false, excluded)
 }
 
-fn sample_window(o: float3, geom_normal: float3, view_dir: float3, m: material, u: f32, v: f32, room: room_bounds, mis: bool, excluded: i32) float3 {
+fn intersect_render_scene(r: ray, hidden: i32, excluded: i32) hit {
+    let distance = sky_dome_distance(r)
+    let surface = intersect_trace_scene(r, distance, hidden, false, excluded)
+    if surface.finish != 0 { return surface }
+    return hit { distance, make_float3(0.0, 0.0, 0.0), sky_dome, 0 }
+}
+
+fn sample_window(o: float3, geom_normal: float3, view_dir: float3, m: material, u: f32, v: f32, room: room_bounds, mis: bool, excluded: i32, night: f32) float3 {
     let darkness = make_float3(0, 0, 0)
     let wall = room_wall(room.window_face)
     let point = wall_point(wall, room.window_center + (2.0 * v - 1.0) * window_half_span, room.sill + window_height * u, 0.0)
@@ -113,21 +176,24 @@ fn sample_window(o: float3, geom_normal: float3, view_dir: float3, m: material, 
     let bsdf = surface_brdf(m, view_dir, d)
     if pdf <= 0.0 || bsdf.pdf <= 0.0 { return darkness }
     // Continue past the portal so that the window frame and exterior also cast shadows.
-    if intersect_trace_scene(ray { o, d }, 1000.0, 0, true, excluded).finish != 0 { return darkness }
+    let r = ray { o, d }
+    let distance_to_sky = sky_dome_distance(r)
+    if intersect_trace_scene(r, distance_to_sky, 0, true, excluded).finish != 0 { return darkness }
     let weight = 1.0
     if mis { weight = power_heuristic(pdf, bsdf.pdf) }
-    return mul3(hadamard3(skylight(d), bsdf.value), clamp_unit(dot3(m.normal, d)) * weight / pdf)
+    return mul3(hadamard3(sky_dome_radiance(r, distance_to_sky, night), bsdf.value), clamp_unit(dot3(m.normal, d)) * weight / pdf)
 }
 
-fn sample_sun(o: float3, geom_normal: float3, view_dir: float3, m: material, u: f32, v: f32, excluded: i32) float3 {
+fn sample_sun(o: float3, geom_normal: float3, view_dir: float3, m: material, u: f32, v: f32, excluded: i32, night: f32) float3 {
     let darkness = make_float3(0, 0, 0)
+    if night >= 1.0 { return darkness }
     let sun_axis = normalize3(make_float3(-0.84, 0.51, -0.24))
     let d = local_direction(sun_axis, 1.0 - u * 0.00027, v * 2.0 * pi)
     if dot3(geom_normal, d) <= 0.0 { return darkness }
     let bsdf = surface_brdf(m, view_dir, d)
     if bsdf.pdf <= 0.0 { return darkness }
     if intersect_trace_scene(ray { o, d }, 1000.0, 0, true, excluded).finish != 0 { return darkness }
-    return mul3(hadamard3(make_float3(4.7, 3.60, 2.43), bsdf.value), clamp_unit(dot3(m.normal, d)))
+    return mul3(hadamard3(sun_radiance(night), bsdf.value), clamp_unit(dot3(m.normal, d)))
 }
 
 fn progressive_sample(pixel: u32, index: u32, stride: u32, dimension: u32) f32 {
@@ -147,19 +213,35 @@ fn trace_path(camera_ray: ray, pixel: u32, index: u32, hidden: i32, room: room_b
     let color = make_float3(0, 0, 0)
     let depth = 0.0
     let last_pdf = 0.0
+    let night = shader_root_f32(35)
     for bounce in 0 to vertices {
         let primary_mask = 0
         if bounce == 0 { primary_mask = hidden }
-        let h = intersect_trace_scene(r, 1000.0, primary_mask, false, excluded)
-        if h.finish == 0 {
-            if bounce == 0 { return float4 { 0.51, 0.556, 0.526, 0.0 } }
+        let h = intersect_render_scene(r, primary_mask, excluded)
+        if h.finish == sky_dome {
+            let sky = sky_dome_radiance(r, h.distance, night)
+            if bounce == 0 { return float4 { sky.x, sky.y, sky.z, 0.0 } }
             let pdf = window_pdf(r.origin, r.direction, room)
             let mis = 1.0
             if pdf > 0.0 { mis = power_heuristic(last_pdf, pdf) }
-            color = add3(color, mul3(hadamard3(throughput, skylight(r.direction)), mis))
+            color = add3(color, mul3(hadamard3(throughput, sky), mis))
             break
         }
+        if h.finish == ground {
+            let haze = ground_haze(h.distance)
+            if haze > 0.0 {
+                let sky = sky_dome_radiance(r, sky_dome_distance(r), night)
+                color = add3(color, mul3(hadamard3(throughput, sky), haze))
+                if haze >= 1.0 { break }
+                throughput = mul3(throughput, 1.0 - haze)
+            }
+        }
         if bounce == 0 { depth = h.distance }
+        if h.finish == ceiling_diffuser && r.direction.y > 0.0 && night > 0.0 {
+            let weight = 1.0
+            if bounce > 0 { weight = power_heuristic(last_pdf, ceiling_light_pdf(h.distance * h.distance, r.direction)) }
+            color = add3(color, mul3(hadamard3(throughput, ceiling_emission(night)), weight))
+        }
         let point = add3(r.origin, mul3(r.direction, h.distance))
         let n = h.normal
         if dot3(n, r.direction) > 0.0 { n = mul3(n, -1.0) }
@@ -170,11 +252,23 @@ fn trace_path(camera_ray: ray, pixel: u32, index: u32, hidden: i32, room: room_b
         let continues = bounce + 1 < vertices
         let sun_u = bounce_sample(pixel, index, bounce, 0u, 3763359354u)
         let sun_v = bounce_sample(pixel, index, bounce, 1u, 3297550983u)
-        let light = sample_sun(o, n, view_dir, m, sun_u, sun_v, excluded)
+        let light = sample_sun(o, n, view_dir, m, sun_u, sun_v, excluded, night)
         if inside_room(o, room) {
             let window_u = bounce_sample(pixel, index, bounce, 2u, 4020386219u)
             let window_v = bounce_sample(pixel, index, bounce, 3u, 2531763745u)
-            light = add3(light, sample_window(o, n, view_dir, m, window_u, window_v, room, continues, excluded))
+            light = add3(light, sample_window(o, n, view_dir, m, window_u, window_v, room, continues, excluded, night))
+            if night > 0.0 {
+                let lamp_u = bounce_sample(pixel, index, bounce, 8u, 2591803971u)
+                let lamp_v = bounce_sample(pixel, index, bounce, 9u, 2774212171u)
+                let lamp = sample_ceiling(o, n, lamp_u, lamp_v, room, shader_root_f32(8) as i32, excluded)
+                if lamp.pdf > 0.0 {
+                    let bsdf = surface_brdf(m, view_dir, lamp.direction)
+                    let weight = 1.0
+                    if continues { weight = power_heuristic(lamp.pdf, bsdf.pdf) }
+                    let value = mul3(hadamard3(ceiling_emission(night), bsdf.value), clamp_unit(dot3(m.normal, lamp.direction)) * weight / lamp.pdf)
+                    light = add3(light, value)
+                }
+            }
         }
         color = add3(color, hadamard3(throughput, light))
         if !continues { break }
@@ -252,10 +346,8 @@ fn cs_static_depth() void {
     let excluded = shader_root_f32(34) as i32
     let aspect = shader_root_f32(32)
     let r = render_ray(cam, ((x as f32) + 0.5) / (width as f32), ((y as f32) + 0.5) / (height as f32), aspect)
-    let h = intersect_trace_scene(r, 1000.0, hidden, false, excluded)
-    let depth = 1000.0
-    if h.finish != 0 { depth = h.distance }
-    shader_write_texture(x, y, float4 { depth, 0.0, 0.0, 1.0 })
+    let h = intersect_render_scene(r, hidden, excluded)
+    shader_write_texture(x, y, float4 { h.distance, 0.0, 0.0, 1.0 })
 }
 
 fn cs_room() void {

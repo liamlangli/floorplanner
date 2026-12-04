@@ -13,8 +13,18 @@ lit table_by_sofa = 8
 lit separate_furniture = 9
 lit art_over_sofa = 10
 
+lit resident_mia = 0
+lit resident_leo = 1
+lit resident_june = 2
+lit resident_ari = 3
+lit resident_noor = 4
+lit resident_mina = 5
+lit resident_owen = 6
+lit resident_pia = 7
+lit resident_total = 8
+
 struct resident_request {
-    owner: str,
+    owner: i32,
     rule: i32
 }
 
@@ -50,46 +60,49 @@ fn request_text(rule: i32) str {
     return ""
 }
 
+fn resident_name(owner: i32) str {
+    if owner == resident_mia { return translate("米雅", "Mia") }
+    if owner == resident_leo { return translate("里奥", "Leo") }
+    if owner == resident_june { return translate("小君", "June") }
+    if owner == resident_ari { return translate("阿里", "Ari") }
+    if owner == resident_noor { return translate("诺尔", "Noor") }
+    if owner == resident_mina { return translate("米娜", "Mina") }
+    if owner == resident_owen { return translate("欧文", "Owen") }
+    return translate("皮雅", "Pia")
+}
+
 fn level_requests(index: i32) [resident_request] {
     if index == 0 {
-        let mia = translate("米雅", "Mia")
         return [
-            resident_request { mia, table_on_rug },
-            resident_request { mia, chair_by_table }
+            resident_request { resident_mia, table_on_rug },
+            resident_request { resident_mia, chair_by_table }
         ]
     }
     if index == 1 {
-        let leo = translate("里奥", "Leo")
-        let june = translate("小君", "June")
         return [
-            resident_request { leo, sofa_back },
-            resident_request { leo, clear_aisle },
-            resident_request { june, plant_by_chair },
-            resident_request { june, chair_faces_window }
+            resident_request { resident_leo, sofa_back },
+            resident_request { resident_leo, clear_aisle },
+            resident_request { resident_june, plant_by_chair },
+            resident_request { resident_june, chair_faces_window }
         ]
     }
     if index == 2 {
-        let ari = translate("阿里", "Ari")
-        let noor = translate("诺尔", "Noor")
         return [
-            resident_request { ari, window_by_chair },
-            resident_request { ari, plant_by_chair },
-            resident_request { noor, table_on_rug },
-            resident_request { noor, table_by_sofa },
-            resident_request { noor, separate_furniture }
+            resident_request { resident_ari, window_by_chair },
+            resident_request { resident_ari, plant_by_chair },
+            resident_request { resident_noor, table_on_rug },
+            resident_request { resident_noor, table_by_sofa },
+            resident_request { resident_noor, separate_furniture }
         ]
     }
-    let mina = translate("米娜", "Mina")
-    let owen = translate("欧文", "Owen")
-    let pia = translate("皮雅", "Pia")
     return [
-        resident_request { mina, sofa_back },
-        resident_request { mina, art_over_sofa },
-        resident_request { owen, window_by_chair },
-        resident_request { owen, chair_faces_window },
-        resident_request { pia, clear_aisle },
-        resident_request { pia, table_on_rug },
-        resident_request { pia, separate_furniture }
+        resident_request { resident_mina, sofa_back },
+        resident_request { resident_mina, art_over_sofa },
+        resident_request { resident_owen, window_by_chair },
+        resident_request { resident_owen, chair_faces_window },
+        resident_request { resident_pia, clear_aisle },
+        resident_request { resident_pia, table_on_rug },
+        resident_request { resident_pia, separate_furniture }
     ]
 }
 

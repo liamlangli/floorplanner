@@ -29,8 +29,50 @@ fn verify_primitive_collisions() {
     assert (conflicts.mask & wall_pair) == 0
 }
 
+fn verify_resident_feedback() {
+    reset_puzzle(1)
+    build_room()
+    reset_resident_feedback(1, 1.0)
+    assert resident_count == 2
+    assert resident_order[0] == resident_leo && resident_order[1] == resident_june
+    assert resident_feedbacks[resident_leo].reaction == 0
+    assert resident_feedbacks[resident_june].reaction == 0
+
+    place_furniture(sofa_item, 0.15, -1.70)
+    build_room()
+    update_resident_feedback(2.0, false)
+    assert resident_expression(resident_feedbacks[resident_leo], 2.0) == 1.0
+    let leo_motion = resident_motions[resident_leo]
+    let mia_motion = resident_motions[resident_mia]
+    let delighted = resident_feedbacks[resident_leo]
+    assert resident_nod(leo_motion, delighted, 2.325) > 0.76
+    assert resident_hop(leo_motion, delighted, 2.24) == 0.0
+    assert resident_hop(mia_motion, delighted, 2.24) > 0.063
+    assert resident_hop(mia_motion, delighted, 2.5) == 0.0
+    assert resident_nod(mia_motion, delighted, 2.325) == 0.0
+    assert resident_sway(mia_motion, 0.0) != resident_sway(leo_motion, 0.0)
+    assert mia_motion.sway_rate != leo_motion.sway_rate
+    assert resident_feedbacks[resident_june].reaction == 0
+
+    place_furniture(sofa_item, -0.30, 0.90)
+    build_room()
+    update_resident_feedback(3.0, false)
+    assert resident_expression(resident_feedbacks[resident_leo], 3.0) == -1.0
+    assert resident_bow(resident_feedbacks[resident_leo], 3.24) == 1.0
+    assert resident_bow(resident_feedbacks[resident_leo], 4.0) == 0.0
+    assert resident_nod(leo_motion, resident_feedbacks[resident_leo], 3.24) == 0.0
+    assert resident_feedbacks[resident_june].reaction == 0
+    update_resident_feedback(4.0, false)
+    assert resident_expression(resident_feedbacks[resident_leo], 5.0) == 0.0
+
+    reset_resident_feedback(1, 6.0)
+    assert resident_feedbacks[resident_leo].reaction == 0
+    assert resident_expression(resident_feedbacks[resident_leo], 6.0) == 0.0
+}
+
 fn main() {
     verify_primitive_collisions()
+    verify_resident_feedback()
     assert viewport_trace_extent(1) == 1
     assert viewport_trace_extent(1360) == 907
     assert viewport_trace_extent(1710) == 1140
@@ -54,18 +96,47 @@ fn main() {
     assert dot3(difference, difference) < 0.000001
     reset_puzzle(0)
     build_room()
-    let layout = editor_layout(1360.0, 855.0)
+    let desktop_preview = ui_rect { 0.0, 0.0, 1360.0, 855.0 }
+    let layout = editor_layout(desktop_preview, 1360.0, 855.0)
+    assert !layout.compact && layout.brief_docked_right
     assert layout.preview.x == 0.0 && layout.preview.y == 0.0
     assert layout.preview.w == 1360.0 && layout.preview.h == 855.0
     assert !over_hud(layout, 600.0, 440.0)
+    assert !over_hud(layout, 350.0, 830.0)
+    assert layout.portraits.h > 200.0
+    assert layout.portraits.y + layout.portraits.h == 855.0
     let brief_x = layout.brief.x + 20.0
     let brief_y = layout.brief.y + 20.0
     assert over_hud(layout, brief_x, brief_y)
     show_brief = false
-    let collapsed = editor_layout(1360.0, 855.0)
+    let collapsed = editor_layout(desktop_preview, 1360.0, 855.0)
     assert !over_hud(collapsed, brief_x, brief_y)
     assert collapsed.preview.w == layout.preview.w
     show_brief = true
+
+    // Portrait phone layout with safe-area offset preserved in preview.
+    let phone_portrait_surface = ui_rect { 0.0, -59.0, 440.0, 956.0 }
+    let portrait = editor_layout(phone_portrait_surface, 440.0, 863.0)
+    assert portrait.compact && portrait.has_brief && !portrait.brief_docked_right
+    assert portrait.preview.y == -59.0 && portrait.preview.h == 956.0
+    assert portrait.brief.y > portrait.toolbar.y + portrait.toolbar.h
+    assert portrait.brief.y + portrait.brief.h < portrait.portraits.y
+    assert portrait.portraits.y + portrait.portraits.h == 897.0
+    assert portrait.save_option.h > 0.0 && portrait.rotate_left_button.w > 0.0
+    assert portrait.rotate_left_button.y + portrait.rotate_left_button.h <= portrait.brief.y
+    assert portrait.save_button.w >= 24.0 && portrait.save_button.x > portrait.reset_button.x + portrait.reset_button.w
+    assert portrait.lighting_button.x > portrait.brief_button.x + portrait.brief_button.w
+    assert portrait.settings_button.x > portrait.lighting_button.x + portrait.lighting_button.w
+    assert portrait.settings_button.x + portrait.settings_button.w < portrait.toolbar.x + portrait.toolbar.w
+
+    // Landscape phone layout.
+    let phone_land_surface = ui_rect { -59.0, 0.0, 956.0, 419.0 }
+    let landscape = editor_layout(phone_land_surface, 838.0, 419.0)
+    assert landscape.compact && landscape.has_brief && landscape.brief_docked_right
+    assert landscape.preview.x == -59.0 && landscape.preview.w == 956.0
+    assert landscape.brief.y > landscape.toolbar.y + landscape.toolbar.h
+    assert landscape.brief.y + landscape.brief.h < landscape.render_stats.y
+    assert landscape.save_option.h > 0.0
     assert requests_met(0) == 0
     let origin = make_float2(30.0, 40.0)
     assert within_click_radius(origin, make_float2(30.0, 40.0))
@@ -170,13 +241,15 @@ fn main() {
     assert edit_allowed(window_item) && edit_allowed(art_item)
     let chinese_requests = level_requests(level_index)
     assert level_title(level_index) == "三人同住"
+    assert resident_name(chinese_requests[0].owner) == "米娜"
     chinese_ui = false
     let english_requests = level_requests(level_index)
     assert level_title(level_index) == "Three under one roof"
+    assert resident_name(english_requests[0].owner) == "Mina"
     assert chinese_requests.size == english_requests.size
     for i in 0 to chinese_requests.size {
         assert chinese_requests[i].rule == english_requests[i].rule
-        assert chinese_requests[i].owner != english_requests[i].owner
+        assert chinese_requests[i].owner == english_requests[i].owner
     }
     assert complete_levels[level_index] && requests_met(level_index) == english_requests.size
     chinese_ui = true

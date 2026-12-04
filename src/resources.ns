@@ -1,0 +1,7 @@
+use os
+
+// Generated Xcode projects copy each manifest asset to the bundle root.
+fn resource_path(project_path: str, xcode_path: str) str {
+    if os_file_size(project_path) >= 0 { return project_path }
+    return xcode_path
+}

@@ -24,6 +24,11 @@ lit leaf = 15
 lit dirt = 16
 lit ground = 17
 lit canvas = 18
+lit sky_dome = 19
+lit ceiling_fixture = 20
+lit ceiling_diffuser = 21
+lit ceiling_light_drop = 0.066
+lit ceiling_light_radius = 0.275
 
 let shapes = [f32](shape_limit * shape_stride)
 let groups = [f32](group_limit * group_stride)
@@ -159,6 +164,7 @@ fn architecture() {
     shape(cx - 0.065, -0.14, cz - 0.065, width + 0.19, 0.27, depth + 0.19, 0.028, 0, shell, floor_cut)
     shape(cx, -0.023, cz, width + 0.03, 0.056, depth + 0.03, 0.012, 0, oak, floor_cut)
     shape(cx, room_height + 0.09, cz, width + 0.30, 0.18, depth + 0.30, 0.010, 0, plaster, ceiling_cut)
+    shape(cx, room_height - ceiling_light_drop * 0.5, cz, 0.62, ceiling_light_drop, 0.62, 0.0, 0.0, ceiling_fixture, ceiling_cut)
     for face in front_wall to left_wall + 1 {
         if !is_room_wall(face) { continue }
         if face != window_wall { solid_wall(face) }

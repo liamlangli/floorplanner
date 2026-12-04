@@ -214,6 +214,128 @@ fn verify_static_depth_cache() {
     gpu_free(group_gpu)
 }
 
+fn verify_radiance_cascades() {
+    init_plan()
+    build_room()
+    let cascade_shader = gpu_shader_compute(cs_rc_cascade).resource_id
+    let shade_shader = gpu_shader_compute(cs_rc_shade).resource_id
+    let rc_filter = gpu_shader_compute(cs_rc_filter).resource_id
+    assert cascade_shader != 0u && shade_shader != 0u && rc_filter != 0u
+
+    let width = 64
+    let height = 48
+    let shape_bytes = (shape_count * shape_stride * 4) as u64
+    let group_bytes = (group_count * group_stride * 4) as u64
+    let shape_gpu = gpu_malloc(shape_bytes, GPU_MEM_SHARED, "rc test shapes")
+    let group_gpu = gpu_malloc(group_bytes, GPU_MEM_SHARED, "rc test groups")
+    let upper_gpu = gpu_malloc((rc_upper_floats * 4) as u64, GPU_MEM_DEVICE, "rc test upper")
+    let c0_a = gpu_malloc((rc_c0_floats * 4) as u64, GPU_MEM_DEVICE, "rc test c0 a")
+    let c0_b = gpu_malloc((rc_c0_floats * 4) as u64, GPU_MEM_DEVICE, "rc test c0 b")
+    let guide_gpu = gpu_malloc((width * height * path_accumulation_stride * 4) as u64, GPU_MEM_DEVICE, "rc test guide")
+    let readback = gpu_malloc((width * height * 4) as u64, GPU_MEM_SHARED, "rc test readback")
+    let enc = gpu_shader_compute(cs_encode).resource_id
+    assert shape_gpu != 0ul && group_gpu != 0ul && upper_gpu != 0ul && c0_a != 0ul && c0_b != 0ul && guide_gpu != 0ul && readback != 0ul && enc != 0u
+    gpu_write(shape_gpu, shapes, shape_bytes)
+    gpu_write(group_gpu, groups, group_bytes)
+
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_WRITE) as u32
+    let hdr = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA16F, usage, 1, GPU_TEXTURE_2D, "rc test hdr")
+    let filtered = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA16F, usage, 1, GPU_TEXTURE_2D, "rc test filtered")
+    assert hdr != 0u && filtered != 0u
+
+    let yaw = -0.65
+    let pitch = -0.41
+    let spread = 0.40
+    let orbit_center = make_float3(0.0, 0.80, -0.12)
+    let cam = make_camera(make_float3(0.0, 0.0, 0.0), yaw, pitch, spread)
+    let eye = sub3(orbit_center, mul3(cam.forward, 10.6))
+    let read_c0 = c0_a
+    let write_c0 = c0_b
+    for bounce in 0 to 2 {
+        let bw = 0.0
+        if bounce > 0 { bw = 1.0 }
+        for step in 0 to 4 {
+            let level = 3 - step
+            let root = [
+                0.0, 0.0, level as f32, bw,
+                0.0, yaw, pitch, spread, group_count as f32, 1.0,
+                room_left, room_right, room_back, room_front, window_center, item_x[rug_item],
+                item_z[rug_item], art_center, 1.0, eye.x, eye.y, eye.z, room_height, window_sill, art_y,
+                cos(item_yaw[rug_item] as f64) as f32, sin(item_yaw[rug_item] as f64) as f32, 0.0,
+                window_wall as f32, art_wall as f32, 0.0, height as f32,
+                (width as f32) / (height as f32), 1.0, 0.0, 0.0
+            ]
+            gpu_set_shader(cascade_shader)
+            gpu_set_root_data(root, 144)
+            gpu_set_storage_at(0, shape_gpu)
+            gpu_set_storage_at(1, group_gpu)
+            gpu_set_storage_at(2, read_c0)
+            gpu_set_storage_at(3, upper_gpu)
+            gpu_set_storage_at(4, write_c0)
+            let ang = rc_cascade_ang(level)
+            gpu_dispatch("test 3D RC cascade", rc_cascade_nx(level) * ang, rc_cascade_ny(level) * ang, rc_cascade_nz(level))
+        }
+        let tmp = read_c0
+        read_c0 = write_c0
+        write_c0 = tmp
+    }
+    let shade_root = [
+        0.0, hdr as f32, width as f32, height as f32,
+        0.0, yaw, pitch, spread, group_count as f32, 1.0,
+        room_left, room_right, room_back, room_front, window_center, item_x[rug_item],
+        item_z[rug_item], art_center, 1.0, eye.x, eye.y, eye.z, room_height, window_sill, art_y,
+        cos(item_yaw[rug_item] as f64) as f32, sin(item_yaw[rug_item] as f64) as f32, 0.0,
+        window_wall as f32, art_wall as f32, 0.0, height as f32,
+        (width as f32) / (height as f32), 1.0, 0.0, 0.0
+    ]
+    gpu_set_shader(shade_shader)
+    gpu_set_root_data(shade_root, 144)
+    gpu_set_storage_at(0, shape_gpu)
+    gpu_set_storage_at(1, group_gpu)
+    gpu_set_storage_at(2, read_c0)
+    gpu_set_storage_at(3, guide_gpu)
+    gpu_dispatch("test 3D RC shade", width, height, 1)
+
+    let f1_root = [hdr as f32, filtered as f32, width as f32, height as f32, 1.0, 0.0, 0.0, 0.0]
+    gpu_set_shader(rc_filter)
+    gpu_set_root_data(f1_root, 32)
+    gpu_set_storage_at(0, guide_gpu)
+    gpu_dispatch("test 3D RC filter pass 1", width, height, 1)
+
+    let f2_root = [filtered as f32, hdr as f32, width as f32, height as f32, 2.0, 0.0, 0.0, 0.0]
+    gpu_set_shader(rc_filter)
+    gpu_set_root_data(f2_root, 32)
+    gpu_set_storage_at(0, guide_gpu)
+    gpu_dispatch("test 3D RC filter pass 2", width, height, 1)
+
+    let enc_root = [hdr as f32, 0.0, width as f32, height as f32]
+    gpu_set_shader(enc)
+    gpu_set_root_data(enc_root, 16)
+    gpu_set_storage_at(0, readback)
+    gpu_dispatch("encode rc test image", width, height, 1)
+    gpu_commit()
+    gpu_wait_idle()
+
+    let rgba = [u8](width * height * 4)
+    assert gpu_read(readback, rgba, (width * height * 4) as u64)
+    let mid = ((height / 2) * width + (width / 2)) * 4
+    assert (rgba[mid] as i32) + (rgba[mid + 1] as i32) + (rgba[mid + 2] as i32) > 20
+
+    gpu_shader_destroy(cascade_shader)
+    gpu_shader_destroy(shade_shader)
+    gpu_shader_destroy(rc_filter)
+    gpu_shader_destroy(enc)
+    gpu_texture_destroy(hdr)
+    gpu_texture_destroy(filtered)
+    gpu_free(readback)
+    gpu_free(guide_gpu)
+    gpu_free(upper_gpu)
+    gpu_free(c0_a)
+    gpu_free(c0_b)
+    gpu_free(shape_gpu)
+    gpu_free(group_gpu)
+}
+
 fn main() {
     init_plan()
     let room = current_room()
@@ -311,6 +433,7 @@ fn main() {
         }
     }
     verify_static_depth_cache()
+    verify_radiance_cascades()
     gpu_destroy_device()
     print("Four wall mounts, relocated window lighting, cutaway, exclusion and f16 depth cache verified on Metal.\n")
 }

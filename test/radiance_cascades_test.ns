@@ -1,0 +1,427 @@
+use std
+use simd
+use shader
+
+fn assert_finite_pos(v: f32) {
+    assert v == v && v >= 0.0 && v < 10000.0
+}
+
+fn test_octahedral_mapping() {
+    let dirs = [
+        make_float3(0.0, 1.0, 0.0),
+        make_float3(0.0, -1.0, 0.0),
+        make_float3(1.0, 0.0, 0.0),
+        make_float3(-1.0, 0.0, 0.0),
+        make_float3(0.0, 0.0, 1.0),
+        make_float3(0.0, 0.0, -1.0),
+        normalize3(make_float3(0.4, 0.5, 0.7)),
+        normalize3(make_float3(-0.4, 0.5, 0.7)),
+        normalize3(make_float3(0.4, 0.5, -0.7)),
+        normalize3(make_float3(-0.4, 0.5, -0.7)),
+        normalize3(make_float3(0.4, -0.5, 0.7)),
+        normalize3(make_float3(-0.4, -0.5, 0.7)),
+        normalize3(make_float3(0.4, -0.5, -0.7)),
+        normalize3(make_float3(-0.4, -0.5, -0.7)),
+    ]
+    for i in 0 to dirs.size {
+        let d = dirs[i]
+        let uv = oct_encode(d)
+        let decoded = normalize3(oct_point(uv.x, uv.y))
+        assert dot3(d, decoded) > 0.9999
+    }
+
+    let sum4 = 0.0
+    for ay in 0 to 4 {
+        for ax in 0 to 4 {
+            let sa = oct_bin_solid_angle(ax, ay, 4)
+            assert sa > 0.0
+            sum4 = sum4 + sa
+            assert oct_wrap_bin(ax, ay, 4) == ay * 4 + ax
+        }
+    }
+    assert abs(sum4 - 4.0 * pi) < 0.25
+
+    let sum8 = 0.0
+    for ay in 0 to 8 {
+        for ax in 0 to 8 {
+            sum8 = sum8 + oct_bin_solid_angle(ax, ay, 8)
+        }
+    }
+    assert abs(sum8 - 4.0 * pi) < 0.07
+
+    let sum32 = 0.0
+    for ay in 0 to 32 {
+        for ax in 0 to 32 {
+            sum32 = sum32 + oct_bin_solid_angle(ax, ay, 32)
+        }
+    }
+    assert abs(sum32 - 4.0 * pi) < 0.005
+
+    assert oct_wrap_bin(-1, 0, 4) == 3 * 4 + 0
+    assert oct_wrap_bin(4, 1, 4) == 2 * 4 + 3
+    assert oct_wrap_bin(1, -1, 4) == 0 * 4 + 2
+    assert oct_wrap_bin(1, 4, 4) == 3 * 4 + 2
+}
+
+fn test_room_geometry_and_transpile() {
+    init_plan()
+    let room = current_room()
+    let p = rc_probe_position(0, 0, 0, rc_c0_nx, rc_c0_ny, rc_c0_nz, room)
+    assert inside_room(p, room)
+    let p_top = rc_probe_position(rc_c0_nx - 1, rc_c0_ny - 1, rc_c0_nz - 1, rc_c0_nx, rc_c0_ny, rc_c0_nz, room)
+    assert inside_room(p_top, room)
+
+    let center = make_float3(0.0, 1.0, 0.0)
+    assert abs(room_exit_distance(center, make_float3(1.0, 0.0, 0.0), room) - 3.0) < 0.001
+    assert abs(room_exit_distance(center, make_float3(-1.0, 0.0, 0.0), room) - 3.0) < 0.001
+    assert abs(room_exit_distance(center, make_float3(0.0, 1.0, 0.0), room) - 1.85) < 0.001
+    assert abs(room_exit_distance(center, make_float3(0.0, -1.0, 0.0), room) - 1.0) < 0.001
+    assert room_outer_exit_distance(center, make_float3(1.0, 0.0, 0.0), room) >= room_exit_distance(center, make_float3(1.0, 0.0, 0.0), room) + wall_depth - 0.001
+
+    // Corner bevel sits a few mm outside the room box with inward normal -> must classify as interior.
+    let bevel_pt = make_float3(room.left - 0.004, 1.2, room.back - 0.004)
+    let bevel_n = normalize3(make_float3(1.0, 0.0, 1.0))
+    let bevel_o = add3(bevel_pt, mul3(bevel_n, ray_offset))
+    assert rc_is_interior_surface(bevel_pt, bevel_n, bevel_o, room)
+    assert !rc_is_interior_surface(make_float3(0.0, room.top + 0.02, room.front + 0.05), make_float3(0, 1, 0), make_float3(0.0, room.top + 0.021, room.front + 0.05), room)
+    assert !rc_is_interior_surface(make_float3(4.0, -0.284, 4.0), make_float3(0, 1, 0), make_float3(4.0, -0.283, 4.0), room)
+
+    let packed = rc_pack_albedo(make_float3(0.73, 0.686, 0.593))
+    let unpacked = rc_unpack_albedo(packed)
+    assert abs(unpacked.x - 0.73) < 0.01 && abs(unpacked.y - 0.686) < 0.01 && abs(unpacked.z - 0.593) < 0.01
+    let packed_dark = rc_pack_albedo(make_float3(0.02, 0.99, 0.50))
+    let unpacked_dark = rc_unpack_albedo(packed_dark)
+    assert abs(unpacked_dark.x - 0.12) < 0.001 && abs(unpacked_dark.y - 0.99) < 0.01 && abs(unpacked_dark.z - 0.50) < 0.01
+
+    let cascade_msl = shader_transpile_stage(cs_rc_cascade, "msl", "compute")
+    let shade_msl = shader_transpile_stage(cs_rc_shade, "msl", "compute")
+    let filter_msl = shader_transpile_stage(cs_rc_filter, "msl", "compute")
+    assert cascade_msl != "" && shade_msl != "" && filter_msl != ""
+}
+
+fn test_cascade_host_execution() {
+    init_plan()
+    build_room()
+    let rc_read_c0 = [f32](rc_c0_floats)
+    let rc_write_c0 = [f32](rc_c0_floats)
+    let rc_upper = [f32](rc_upper_floats)
+    let width = 16
+    let height = 12
+    let read_img = [f32](width * height * 4)
+    let write_img = [f32](width * height * 4)
+
+    assert shader_host_bind(read_img, write_img, width, height)
+    assert shader_host_buffer(0, shapes)
+    assert shader_host_buffer(1, groups)
+    assert shader_host_buffer(2, rc_read_c0)
+    assert shader_host_buffer(3, rc_upper)
+    assert shader_host_buffer(4, rc_write_c0)
+
+    let yaw = -0.65
+    let pitch = -0.41
+    let spread = 0.40
+    let orbit_center = make_float3(0.0, 0.80, -0.12)
+    let cam = make_camera(make_float3(0.0, 0.0, 0.0), yaw, pitch, spread)
+    let eye = sub3(orbit_center, mul3(cam.forward, 10.6))
+    let root = [
+        0.0, 0.0, 3.0, 0.0,
+        0.0, yaw, pitch, spread, group_count as f32, 1.0,
+        room_left, room_right, room_back, room_front, window_center, item_x[rug_item],
+        item_z[rug_item], art_center, 1.0, eye.x, eye.y, eye.z, room_height, window_sill, art_y,
+        cos(item_yaw[rug_item] as f64) as f32, sin(item_yaw[rug_item] as f64) as f32, 0.0,
+        window_wall as f32, art_wall as f32, 0.0, height as f32,
+        (width as f32) / (height as f32), 1.0, 0.0, 0.0
+    ]
+    assert shader_host_root(root)
+
+    // Cascade 3 probe (0, 0, 0) at (-1.5, 1.425, -1.175):
+    // (-X) bin (0, 16) looks directly through the left-wall window opening into bright sky.
+    shader_host_invocation(0, 16, 0)
+    cs_rc_cascade()
+    let win_base = (rc_upper_c3_offset + 16 * 32 + 0) * 4
+    assert rc_upper[win_base] > 1.0 && rc_upper[win_base + 1] > 1.0 && rc_upper[win_base + 2] > 1.0
+    assert rc_upper[win_base + 3] == 0.0
+
+    // (+X) bin (31, 16) faces the right wall (4.5 m away < t_start 5.80 m).
+    // Wall clamping must catch the right wall instead of leaking sky.
+    shader_host_invocation(31, 16, 0)
+    cs_rc_cascade()
+    let wall_base = (rc_upper_c3_offset + 16 * 32 + 31) * 4
+    assert_finite_pos(rc_upper[wall_base])
+    assert_finite_pos(rc_upper[wall_base + 1])
+    assert_finite_pos(rc_upper[wall_base + 2])
+    assert rc_upper[wall_base] < 1.0 && rc_upper[wall_base + 3] == 0.0
+
+    // Seed Cascade 0 with soft ambient radiance and verify bounce_weight = 1.0 adds bounce energy.
+    for i in 0 to rc_c0_entries {
+        let base = i * 4
+        rc_read_c0[base] = 0.5
+        rc_read_c0[base + 1] = 0.45
+        rc_read_c0[base + 2] = 0.4
+        rc_read_c0[base + 3] = 0.0
+    }
+    root[3] = 1.0
+    assert shader_host_root(root)
+    shader_host_invocation(31, 16, 0)
+    cs_rc_cascade()
+    let bounce_r = rc_upper[wall_base]
+    assert bounce_r > 0.02 && bounce_r < 2.0 && rc_upper[wall_base + 3] == 0.0
+
+    // Also run Cascade 0 probe (6, 3, 7) with level = 0, verifying write buffer receives finite radiance.
+    root[2] = 0.0
+    assert shader_host_root(root)
+    for ay in 0 to rc_c0_ang {
+        for ax in 0 to rc_c0_ang {
+            shader_host_invocation(6 * rc_c0_ang + ax, 3 * rc_c0_ang + ay, 7)
+            cs_rc_cascade()
+            let probe_idx = (7 * rc_c0_ny + 3) * rc_c0_nx + 6
+            let out_base = (probe_idx * 16 + ay * rc_c0_ang + ax) * 4
+            assert_finite_pos(rc_write_c0[out_base])
+            assert_finite_pos(rc_write_c0[out_base + 1])
+            assert_finite_pos(rc_write_c0[out_base + 2])
+        }
+    }
+
+    // Wall-proximity extension check: pre-seed Cascade 1 with bright sky (3.0) and verify
+    // Cascade 0 probe (1, 0, 0) aiming into the solid left wall (~0.62 m away > t_end 0.42 m)
+    // extends to hit the wall directly instead of merging Cascade 1's sky.
+    for i in 0 to rc_upper_c2_offset {
+        let b = i * 4
+        rc_upper[b] = 3.0
+        rc_upper[b + 1] = 3.0
+        rc_upper[b + 2] = 3.0
+        rc_upper[b + 3] = 0.0
+    }
+    root[2] = 0.0
+    root[3] = 0.0
+    assert shader_host_root(root)
+    shader_host_invocation(1 * rc_c0_ang + 0, 0 * rc_c0_ang + 1, 0)
+    cs_rc_cascade()
+    let corner_probe = (0 * rc_c0_ny + 0) * rc_c0_nx + 1
+    let corner_base = (corner_probe * 16 + 1 * rc_c0_ang + 0) * 4
+    assert_finite_pos(rc_write_c0[corner_base])
+    assert rc_write_c0[corner_base] < 1.0 && rc_write_c0[corner_base + 3] == 0.0
+
+    // Run cs_rc_shade with guide buffer bound on slot 3.
+    let guide_buf = [f32](width * height * path_accumulation_stride)
+    assert shader_host_buffer(3, guide_buf)
+    root[2] = width as f32
+    root[3] = height as f32
+    assert shader_host_root(root)
+
+    shader_host_invocation(0, 0, 0)
+    cs_rc_shade()
+    assert_finite_pos(write_img[0])
+    assert_finite_pos(write_img[1])
+    assert_finite_pos(write_img[2])
+    assert write_img[0] + write_img[1] + write_img[2] > 0.05
+
+    shader_host_invocation(8, 6, 0)
+    cs_rc_shade()
+    let mid_base = (6 * width + 8) * 4
+    assert_finite_pos(write_img[mid_base])
+    assert_finite_pos(write_img[mid_base + 1])
+    assert_finite_pos(write_img[mid_base + 2])
+    assert write_img[mid_base] + write_img[mid_base + 1] + write_img[mid_base + 2] > 0.05
+    assert guide_buf[mid_base + 2] > 0.0 && guide_buf[mid_base + 3] > 0.0
+
+    shader_host_invocation(8, 11, 0)
+    cs_rc_shade()
+    let ext_base = (11 * width + 8) * 4
+    assert_finite_pos(write_img[ext_base])
+    assert_finite_pos(write_img[ext_base + 1])
+    assert_finite_pos(write_img[ext_base + 2])
+    assert write_img[ext_base] + write_img[ext_base + 1] + write_img[ext_base + 2] > 0.05
+
+    root[6] = 0.45
+    assert shader_host_root(root)
+    shader_host_invocation(0, 0, 0)
+    cs_rc_shade()
+    let sky_ray = render_ray(render_camera(), 0.5 / (width as f32), 0.5 / (height as f32), root[32])
+    let sky_hit = intersect_render_scene(sky_ray, 0, 0)
+    assert sky_hit.finish == sky_dome && sky_hit.distance > sky_dome_radius - 11.0 && sky_hit.distance < sky_dome_radius + 11.0
+    let trace_sky = trace_path(sky_ray, 0u, 0u, 0, render_room(), 1, 0)
+    assert abs(write_img[0] - trace_sky.x) < 0.001 && abs(write_img[1] - trace_sky.y) < 0.001 && abs(write_img[2] - trace_sky.z) < 0.001
+    assert guide_buf[2] == 0.0
+
+    let origin = make_float3(0.0, 5.0, 20.0)
+    let seam = make_float3(0.0, ground_height, sky_dome_radius)
+    let just_below = ray { origin, normalize3(sub3(add3(seam, make_float3(0.0, -0.01, 0.0)), origin)) }
+    let just_above = ray { origin, normalize3(sub3(add3(seam, make_float3(0.0, 0.01, 0.0)), origin)) }
+    let far_ground = intersect_render_scene(just_below, 0, 0)
+    assert far_ground.finish == ground && ground_haze(far_ground.distance) == 1.0
+    assert intersect_render_scene(just_above, 0, 0).finish == sky_dome
+    assert intersect_render_scene(ray { origin, make_float3(0.0, -1.0, 0.0) }, 0, 0).finish == ground
+    let below_color = trace_path(just_below, 0u, 0u, 0, render_room(), 1, 0)
+    let above_color = trace_path(just_above, 0u, 0u, 0, render_room(), 1, 0)
+    assert abs(below_color.x - above_color.x) < 0.03 && abs(below_color.y - above_color.y) < 0.03 && abs(below_color.z - above_color.z) < 0.03
+
+    let room = render_room()
+    let lamp_origin = make_float3((room.left + room.right) * 0.5, room.top - 0.55, (room.back + room.front) * 0.5)
+    let lamp_ray = ray { lamp_origin, make_float3(0.0, 1.0, 0.0) }
+    let lamp_hit = intersect_render_scene(lamp_ray, 0, 0)
+    assert lamp_hit.finish == ceiling_diffuser && lamp_hit.normal.y == -1.0
+    assert abs(lamp_hit.distance - (0.55 - ceiling_light_drop)) < 0.001
+    assert intersect_render_scene(lamp_ray, face_bit(ceiling_cut), 0).finish == sky_dome
+    let day_lamp = trace_path(lamp_ray, 0u, 0u, 0, room, 1, 0)
+    root[35] = 0.5
+    assert shader_host_root(root)
+    let dusk_lamp = trace_path(lamp_ray, 0u, 0u, 0, room, 1, 0)
+    root[35] = 1.0
+    assert shader_host_root(root)
+    let night_lamp = trace_path(lamp_ray, 0u, 0u, 0, room, 1, 0)
+    assert day_lamp.x < dusk_lamp.x && dusk_lamp.x < night_lamp.x && night_lamp.x > night_lamp.z
+    shader_host_invocation(0, 0, 0)
+    cs_rc_shade()
+    let trace_night_sky = trace_path(sky_ray, 0u, 0u, 0, room, 1, 0)
+    assert trace_night_sky.x < trace_sky.x && abs(write_img[0] - trace_night_sky.x) < 0.001
+
+    shader_host_release()
+}
+
+fn test_rc_filter_edge_preservation() {
+    let w = 4
+    let h = 4
+    let read_img = [f32](w * h * 4)
+    let write_img = [f32](w * h * 4)
+    let guide = [f32](w * h * 4)
+
+    let up_oct = oct_encode(make_float3(0.0, 1.0, 0.0))
+    let side_oct = oct_encode(make_float3(1.0, 0.0, 0.0))
+    let dark_alb = rc_pack_albedo(make_float3(0.2, 0.2, 0.2))
+    let bright_alb = rc_pack_albedo(make_float3(0.8, 0.8, 0.8))
+
+    for y in 0 to h {
+        for x in 0 to w {
+            let p = (y * w + x) * 4
+            guide[p] = up_oct.x
+            guide[p + 1] = up_oct.y
+            guide[p + 2] = 3.0
+            if x < 2 {
+                guide[p + 3] = dark_alb
+                read_img[p] = 0.2
+                read_img[p + 1] = 0.2
+                read_img[p + 2] = 0.2
+            } else {
+                guide[p + 3] = bright_alb
+                read_img[p] = 0.8
+                read_img[p + 1] = 0.8
+                read_img[p + 2] = 0.8
+            }
+            read_img[p + 3] = 1.0
+        }
+    }
+
+    assert shader_host_bind(read_img, write_img, w, h)
+    assert shader_host_buffer(0, guide)
+    let filter_root = [0.0, 0.0, w as f32, h as f32, 1.0, 0.0, 0.0, 0.0]
+    assert shader_host_root(filter_root)
+
+    // Uniform light across albedo step: demodulation must preserve 0.2 vs 0.8 cleanly.
+    shader_host_invocation(1, 1, 0)
+    cs_rc_filter()
+    let p_dark = (1 * w + 1) * 4
+    assert abs(write_img[p_dark] - 0.2) < 0.01
+
+    shader_host_invocation(2, 1, 0)
+    cs_rc_filter()
+    let p_bright = (1 * w + 2) * 4
+    assert abs(write_img[p_bright] - 0.8) < 0.01
+
+    // 90-degree normal corner with 5x brighter right side: must not bleed across corner.
+    for y in 0 to h {
+        for x in 2 to w {
+            let p = (y * w + x) * 4
+            guide[p] = side_oct.x
+            guide[p + 1] = side_oct.y
+            read_img[p] = 4.0
+            read_img[p + 1] = 4.0
+            read_img[p + 2] = 4.0
+        }
+    }
+    shader_host_invocation(1, 1, 0)
+    cs_rc_filter()
+    assert abs(write_img[p_dark] - 0.2) < 0.01
+
+    shader_host_release()
+}
+
+fn test_preview_blends_into_trace() {
+    let preview = [f32](preview_rgb_stride)
+    let guide = [f32](path_accumulation_stride)
+    let rc_color = [0.125, 0.5, 0.875, 1.0]
+    let trace_color = [0.625, 0.25, 0.375, 1.0]
+    let result = [f32](4)
+    let root = [0.0, 0.0, 1.0, 1.0, 2.0, 0.0, 0.0, 0.0]
+
+    assert shader_host_bind(rc_color, result, 1, 1)
+    assert shader_host_buffer(0, guide)
+    assert shader_host_buffer(1, preview)
+    assert shader_host_root(root)
+    shader_host_invocation(0, 0, 0)
+    cs_rc_filter_preview()
+    for channel in 0 to 3 {
+        assert result[channel] == rc_color[channel]
+        assert preview[channel] == rc_color[channel]
+    }
+
+    assert shader_host_bind(trace_color, result, 1, 1)
+    assert shader_host_buffer(0, guide)
+    assert shader_host_buffer(1, preview)
+    for step in 0 to 3 {
+        let weight = (step as f32) * 0.5
+        root[5] = weight
+        assert shader_host_root(root)
+        shader_host_invocation(0, 0, 0)
+        cs_filter_paths()
+        for channel in 0 to 3 {
+            assert abs(result[channel] - blend(trace_color[channel], rc_color[channel], weight)) < 0.001
+        }
+    }
+    shader_host_release()
+    assert shader_transpile_stage(cs_rc_filter_preview, "msl", "compute") != ""
+    assert shader_transpile_stage(cs_filter_paths, "msl", "compute") != ""
+}
+
+fn test_motion_handoff_uses_last_frame() {
+    let last_frame = [0.125, 0.5, 0.875, 1.0, 0.75, 0.125, 0.25, 1.0]
+    let trace = [0.625, 0.25, 0.375, 1.0, 0.25, 0.75, 0.5, 1.0]
+    let handoff = [f32](2 * preview_rgb_stride)
+    let result = [f32](8)
+    let root = [0.0, 0.0, 2.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+
+    assert shader_host_bind(last_frame, result, 2, 1)
+    assert shader_host_buffer(1, handoff)
+    assert shader_host_root(root)
+    for x in 0 to 2 {
+        shader_host_invocation(x, 0, 0)
+        cs_capture_handoff()
+    }
+
+    assert shader_host_bind(trace, result, 2, 1)
+    assert shader_host_buffer(1, handoff)
+    for step in 0 to 3 {
+        let weight = 1.0 - (step as f32) * 0.5
+        root[4] = weight
+        assert shader_host_root(root)
+        for x in 0 to 2 {
+            shader_host_invocation(x, 0, 0)
+            cs_blend_handoff()
+            for channel in 0 to 3 {
+                let i = x * 4 + channel
+                assert abs(result[i] - blend(trace[i], last_frame[i], weight)) < 0.001
+            }
+        }
+    }
+    shader_host_release()
+}
+
+fn main() {
+    test_octahedral_mapping()
+    test_room_geometry_and_transpile()
+    test_cascade_host_execution()
+    test_rc_filter_edge_preservation()
+    test_preview_blends_into_trace()
+    test_motion_handoff_uses_last_frame()
+    print("3D Radiance Cascades corner clamping, soft shading, filter and tests verified.\n")
+}

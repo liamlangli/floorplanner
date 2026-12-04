@@ -14,6 +14,7 @@ lit mint = 0xffdef6e6u
 lit mint_ink = 0xff48672du
 lit peach = 0xffdee9ffu
 lit conflict_ink = 0xff3a3ac4u
+lit debug_green = 0xff91ff72u
 
 struct workspace_layout {
     preview: ui_rect,
@@ -27,19 +28,26 @@ struct workspace_layout {
     reset_button: ui_rect,
     save_button: ui_rect,
     brief_button: ui_rect,
+    lighting_button: ui_rect,
     settings_button: ui_rect,
     settings_menu: ui_rect,
     chinese_option: ui_rect,
     english_option: ui_rect,
-    status: ui_rect,
-    samples: ui_rect,
-    has_brief: bool
+    save_option: ui_rect,
+    rotate_left_button: ui_rect,
+    rotate_right_button: ui_rect,
+    portraits: ui_rect,
+    render_stats: ui_rect,
+    has_brief: bool,
+    compact: bool,
+    brief_docked_right: bool
 }
 
 let show_brief = true
 let settings_open = false
 let brief_scroll: f64 = 0.0
 let brief_scroll_limit: f64 = 0.0
+let touch_mode = false
 
 let selected = selection { 0, float3 { 0, 0, 0 } }
 let dragging_piece = false
@@ -51,76 +59,184 @@ let grab_wall = 0
 let grab_point = float3 { 0, 0, 0 }
 let grab_original = float3 { 0, 0, 0 }
 
-fn editor_layout(width: f64, height: f64) workspace_layout {
-    let preview = ui_rect { 0.0, 0.0, width, height }
-    let brand_width: f64 = 202.0
-    if chinese_ui { brand_width = 160.0 }
-    if width < 705.0 { brand_width = 46.0 }
-    let brand = ui_rect { 18.0, 16.0, brand_width, 48.0 }
-    let toolbar_width: f64 = 448.0
-    if width < 545.0 { toolbar_width = minimum(367.0, (width - 90.0) as f32) as f64 }
-    let toolbar = ui_rect { width - toolbar_width - 18.0, 16.0, toolbar_width, 48.0 }
-    let part = (toolbar.w - 16.0) * 0.20
-    let cut = ui_rect { toolbar.x + 8.0, 22.0, part - 4.0, 36.0 }
-    let reset = ui_rect { cut.x + part, cut.y, cut.w, cut.h }
-    let save = ui_rect { reset.x + part, cut.y, cut.w, cut.h }
-    let brief_toggle = ui_rect { save.x + part, cut.y, cut.w, cut.h }
-    let settings = ui_rect { brief_toggle.x + part, cut.y, cut.w, cut.h }
-    if width < 385.0 {
-        let compact_part = (toolbar.w - 12.0) * 0.5
-        cut.w = compact_part - 4.0
-        cut.x = toolbar.x + 6.0
-        reset = ui_rect { 0, 0, 0, 0 }
-        save = reset
-        brief_toggle = reset
-        settings.x = cut.x + compact_part
-        settings.w = cut.w
-    }
-    let menu_width = minimum(218.0, (width - 36.0) as f32) as f64
-    let menu = ui_rect { width - menu_width - 18.0, 73.0, menu_width, 137.0 }
-    let zh_option = ui_rect { menu.x + 12.0, menu.y + 43.0, menu.w - 24.0, 37.0 }
-    let en_option = ui_rect { zh_option.x, menu.y + 86.0, zh_option.w, zh_option.h }
+lit portrait_spacing = 0.72
 
-    let brief_width = between((width * 0.265) as f32, 290.0, 354.0) as f64
-    let has_brief = show_brief && width >= 385.0 && height >= 480.0
-    let brief_h = 342.0 + (level_requests(level_index).size - 2) as f64 * 43.0
-    let brief = ui_rect { width - brief_width - 18.0, 82.0, brief_width, minimum(brief_h as f32, (height - 143.0) as f32) as f64 }
-    let button_y = brief.y + brief.h - 49.0
-    let previous = ui_rect { brief.x + 16.0, button_y, 70.0, 34.0 }
-    let restart = ui_rect { brief.x + 93.0, button_y, 70.0, 34.0 }
-    let next = ui_rect { brief.x + 170.0, button_y, brief.w - 186.0, 34.0 }
-    let status_w = between((width - 154.0) as f32, 0.0, 535.0) as f64
-    let status = ui_rect { 18.0, height - 55.0, status_w, 37.0 }
-    let samples = ui_rect { width - 104.0, status.y, 86.0, status.h }
-    return workspace_layout { preview, brand, toolbar, brief, previous, restart, next, cut, reset, save, brief_toggle, settings, menu, zh_option, en_option, status, samples, has_brief }
+fn resident_strip(preview: ui_rect, left: f64, right: f64, size_limit: f64, count: i32) ui_rect {
+    let width_in_portraits = count as f64 * portrait_spacing + 0.05
+    let available = maximum(0.0, (right - left) as f32)
+    let size = minimum(size_limit as f32, available / width_in_portraits as f32) as f64
+    let bottom = preview.y + preview.h
+    return ui_rect { left, bottom - size, size * width_in_portraits, size }
+}
+
+fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
+    let empty = ui_rect { 0.0, 0.0, 0.0, 0.0 }
+    let portrait = height > width
+    let compact = width < 680.0 || height < 520.0
+    let requests = level_requests(level_index)
+    let party = 0
+    let last_owner = -1
+    for i in 0 to requests.size {
+        if requests[i].owner != last_owner {
+            party = party + 1
+            last_owner = requests[i].owner
+        }
+    }
+    if !compact {
+        let brand_width: f64 = 202.0
+        if chinese_ui { brand_width = 160.0 }
+        if width < 705.0 { brand_width = 46.0 }
+        let brand = ui_rect { 18.0, 16.0, brand_width, 48.0 }
+        let toolbar_width: f64 = 292.0
+        let toolbar = ui_rect { width - toolbar_width - 18.0, 16.0, toolbar_width, 48.0 }
+        let part = (toolbar.w - 16.0) / 6.0
+        let cut = ui_rect { toolbar.x + 8.0, 22.0, part - 4.0, 36.0 }
+        let reset = ui_rect { cut.x + part, cut.y, cut.w, cut.h }
+        let save = ui_rect { reset.x + part, cut.y, cut.w, cut.h }
+        let brief_toggle = ui_rect { save.x + part, cut.y, cut.w, cut.h }
+        let lighting = ui_rect { brief_toggle.x + part, cut.y, cut.w, cut.h }
+        let settings = ui_rect { lighting.x + part, cut.y, cut.w, cut.h }
+
+        let menu_width = minimum(236.0, (width - 36.0) as f32) as f64
+        let menu = ui_rect { width - menu_width - 18.0, 73.0, menu_width, 137.0 }
+        let zh_option = ui_rect { menu.x + 12.0, menu.y + 43.0, menu.w - 24.0, 37.0 }
+        let en_option = ui_rect { zh_option.x, menu.y + 86.0, zh_option.w, zh_option.h }
+
+        let brief_width = between((width * 0.265) as f32, 290.0, 354.0) as f64
+        let has_brief = show_brief && width >= 385.0 && height >= 480.0
+        let brief_h = 342.0 + (requests.size - 2) as f64 * 43.0
+        let brief = ui_rect { width - brief_width - 18.0, 82.0, brief_width, minimum(brief_h as f32, (height - 143.0) as f32) as f64 }
+        let button_y = brief.y + brief.h - 49.0
+        let previous = ui_rect { brief.x + 16.0, button_y, 70.0, 34.0 }
+        let restart = ui_rect { brief.x + 93.0, button_y, 70.0, 34.0 }
+        let next = ui_rect { brief.x + 170.0, button_y, brief.w - 186.0, 34.0 }
+        let render_stats = ui_rect { width - 122.0, height - 55.0, 104.0, 37.0 }
+        let portrait_right = render_stats.x - 8.0
+        if has_brief { portrait_right = brief.x - 8.0 }
+        let portraits = resident_strip(preview, 8.0, portrait_right, 232.0, party)
+        let rot_left = empty
+        let rot_right = empty
+        if touch_mode {
+            let rot_y = portraits.y - 52.0
+            rot_left = ui_rect { 18.0, rot_y, 96.0, 38.0 }
+            rot_right = ui_rect { 122.0, rot_y, 96.0, 38.0 }
+        }
+        return workspace_layout { preview, brand, toolbar, brief, previous, restart, next, cut, reset, save, brief_toggle, lighting, settings, menu, zh_option, en_option, empty, rot_left, rot_right, portraits, render_stats, has_brief, false, true }
+    }
+
+    let pad = 12.0
+    let top_y = 8.0
+    let bar_size = 44.0
+    if !portrait {
+        pad = 10.0
+        top_y = 6.0
+        bar_size = 42.0
+    }
+    let brand = ui_rect { pad, top_y, bar_size, bar_size }
+    let toolbar_w = width - pad * 2.0 - bar_size - 8.0
+    toolbar_w = minimum(292.0, toolbar_w as f32) as f64
+    let toolbar = ui_rect { width - toolbar_w - pad, top_y, toolbar_w, bar_size }
+    let part = (toolbar.w - 12.0) / 6.0
+    let btn_y = toolbar.y + 5.0
+    let btn_h = bar_size - 10.0
+    let cut = ui_rect { toolbar.x + 6.0, btn_y, part - 4.0, btn_h }
+    let reset = ui_rect { cut.x + part, btn_y, cut.w, btn_h }
+    let save = ui_rect { reset.x + part, btn_y, cut.w, btn_h }
+    let brief_toggle = ui_rect { save.x + part, btn_y, cut.w, btn_h }
+    let lighting = ui_rect { brief_toggle.x + part, btn_y, cut.w, btn_h }
+    let settings = ui_rect { lighting.x + part, btn_y, cut.w, btn_h }
+
+    let menu_width = minimum(246.0, (width - pad * 2.0) as f32) as f64
+    let menu_y = top_y + bar_size + 8.0
+    let opt_h = 37.0
+    let opt_step = 42.0
+    let menu_head = 39.0
+    let save_gap = 20.0
+    if !portrait && height < 380.0 {
+        opt_h = 30.0
+        opt_step = 33.0
+        menu_head = 31.0
+        save_gap = 14.0
+    }
+    let zh_y = menu_y + menu_head
+    let en_y = zh_y + opt_step
+    let save_opt_y = en_y + opt_h + save_gap
+    let menu_h = save_opt_y + opt_h + 12.0 - menu_y
+    let menu = ui_rect { width - menu_width - pad, menu_y, menu_width, menu_h }
+    let zh_option = ui_rect { menu.x + 12.0, zh_y, menu.w - 24.0, opt_h }
+    let en_option = ui_rect { zh_option.x, en_y, zh_option.w, opt_h }
+    let save_option = ui_rect { zh_option.x, save_opt_y, zh_option.w, opt_h }
+
+    let bottom_h = 38.0
+    let bottom_y = height - bottom_h - 8.0
+    if !portrait {
+        bottom_h = 34.0
+        bottom_y = height - bottom_h - 6.0
+    }
+    let render_stats = ui_rect { width - 104.0 - pad, bottom_y, 104.0, bottom_h }
+    let size_limit = minimum(183.0, (height * 0.40) as f32) as f64
+    let portraits = resident_strip(preview, 3.0, render_stats.x - 4.0, size_limit, party)
+
+    let has_brief = false
+    let brief_docked_right = !portrait
+    let brief = empty
+    let previous = empty
+    let restart = empty
+    let next = empty
+    let rot_left = empty
+    let rot_right = empty
+
+    if portrait {
+        has_brief = show_brief && height >= 360.0
+        let brief_h = 240.0 + (requests.size - 2) as f64 * 34.0
+        let sheet_bottom = portraits.y - 17.0
+        let sheet_top = toolbar.y + toolbar.h + 52.0
+        let max_sheet_h = between((sheet_bottom - sheet_top) as f32, 0.0, 310.0) as f64
+        let sheet_h = minimum(brief_h as f32, max_sheet_h as f32) as f64
+        brief = ui_rect { pad, sheet_bottom - sheet_h, width - pad * 2.0, sheet_h }
+        let rot_y = portraits.y - 52.0
+        if has_brief { rot_y = brief.y - 46.0 }
+        let rot_w = 96.0
+        let rot_x = (width - (rot_w * 2.0 + 10.0)) * 0.5
+        rot_left = ui_rect { rot_x, rot_y, rot_w, 38.0 }
+        rot_right = ui_rect { rot_x + rot_w + 10.0, rot_y, rot_w, 38.0 }
+    } else {
+        has_brief = show_brief && width >= 460.0 && height >= 280.0
+        let brief_w = between((width * 0.34) as f32, 248.0, 304.0) as f64
+        let brief_top = top_y + bar_size + 6.0
+        brief = ui_rect { width - brief_w - pad, brief_top, brief_w, bottom_y - brief_top - 8.0 }
+        let portrait_right = render_stats.x - 4.0
+        if has_brief { portrait_right = brief.x - 7.0 }
+        portraits = resident_strip(preview, 3.0, portrait_right, size_limit, party)
+        let rot_y = portraits.y - 47.0
+        rot_left = ui_rect { pad, rot_y, 88.0, 36.0 }
+        rot_right = ui_rect { pad + 96.0, rot_y, 88.0, 36.0 }
+    }
+    if has_brief {
+        let button_y = brief.y + brief.h - 42.0
+        let inner_w = brief.w - 28.0
+        let small_w = minimum(72.0, (inner_w * 0.27) as f32) as f64
+        previous = ui_rect { brief.x + 14.0, button_y, small_w, 32.0 }
+        restart = ui_rect { previous.x + small_w + 8.0, button_y, small_w, 32.0 }
+        next = ui_rect { restart.x + small_w + 8.0, button_y, brief.x + brief.w - 14.0 - (restart.x + small_w + 8.0), 32.0 }
+    }
+    return workspace_layout { preview, brand, toolbar, brief, previous, restart, next, cut, reset, save, brief_toggle, lighting, settings, menu, zh_option, en_option, save_option, rot_left, rot_right, portraits, render_stats, has_brief, true, brief_docked_right }
 }
 
 fn in_rect(r: ui_rect, x: f64, y: f64) bool {
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
+fn rotatable_selected() bool {
+    return selected.item >= sofa_item && selected.item < art_item
+}
+
 fn over_hud(layout: workspace_layout, x: f64, y: f64) bool {
     if in_rect(layout.brand, x, y) || in_rect(layout.toolbar, x, y) { return true }
     if layout.has_brief && in_rect(layout.brief, x, y) { return true }
     if settings_open && in_rect(layout.settings_menu, x, y) { return true }
-    return (layout.status.w >= 210.0 && in_rect(layout.status, x, y)) || in_rect(layout.samples, x, y)
-}
-
-fn item_name(item: i32) str {
-    if item == front_wall { return translate("前墙", "Front wall") }
-    if item == right_wall { return translate("右墙", "Right wall") }
-    if item == back_wall { return translate("后墙", "Back wall") }
-    if item == left_wall { return translate("窗户所在的墙", "Window wall") }
-    if item == ceiling_cut { return translate("天花板", "Ceiling") }
-    if item == window_item { return translate("窗户", "Window") }
-    if item == sofa_item { return translate("沙发", "Sofa") }
-    if item == table_item { return translate("茶几", "Coffee table") }
-    if item == chair_item { return translate("扶手椅", "Armchair") }
-    if item == console_item { return translate("边柜", "Sideboard") }
-    if item == plant_item { return translate("盆栽", "Plant") }
-    if item == rug_item { return translate("地毯", "Rug") }
-    if item == art_item { return translate("挂画", "Wall art") }
-    return ""
+    if rotatable_selected() && (in_rect(layout.rotate_left_button, x, y) || in_rect(layout.rotate_right_button, x, y)) { return true }
+    return false
 }
 
 fn scene_screen(preview: ui_rect, mx: f64, my: f64) float2 {
@@ -135,10 +251,16 @@ fn detachable_item(item: i32) bool {
     return furniture_selection(item) || item == art_item
 }
 
+fn is_pointer_device(device: i32) bool {
+    return device == VIEW_INPUT_DEVICE_MOUSE || device == VIEW_INPUT_DEVICE_TOUCH || device == VIEW_INPUT_DEVICE_PENCIL
+}
+
 fn within_click_radius(origin: float2, point: float2) bool {
     let dx = point.x - origin.x
     let dy = point.y - origin.y
-    return dx * dx + dy * dy <= 25.0
+    let limit = 25.0
+    if touch_mode { limit = 100.0 }
+    return dx * dx + dy * dy <= limit
 }
 
 fn pointer_crossed_radius(v: ref view, ui: ref ui_renderer, origin: float2, current: float2) bool {
@@ -147,7 +269,7 @@ fn pointer_crossed_radius(v: ref view, ui: ref ui_renderer, origin: float2, curr
     let crossed = false
     for i in 0 to view_input_count(v) {
         let event = view_input_at(v, i)
-        if event.device != VIEW_INPUT_DEVICE_MOUSE { continue }
+        if !is_pointer_device(event.device) { continue }
         if event.phase == VIEW_INPUT_PHASE_BEGAN {
             tracking = true
             crossed = false
@@ -244,9 +366,10 @@ fn editor_button(r: ref ui_renderer, rect: ui_rect, label: str, active: bool, ho
 }
 
 fn draw_brand(r: ref ui_renderer, rect: ui_rect) {
-    floating_card(r, rect, 23.0)
-    let x = rect.x + 7.0
-    let y = rect.y + 8.0
+    floating_card(r, rect, rect.h * 0.48)
+    let pad = (rect.h - 32.0) * 0.5
+    let x = rect.x + pad
+    let y = rect.y + pad
     ui_fill_round_rect(r, x, y, 32.0, 32.0, 13.0, peach, 0.75)
     ui_fill_round_rect(r, x + 9.0, y + 14.0, 14.0, 11.0, 3.0, lavender_ink, 0.9)
     ui_stroke_line(r, x + 7.0, y + 15.0, x + 16.0, y + 8.0, 2.5, lavender_ink, 0.75)
@@ -260,38 +383,72 @@ fn draw_brand(r: ref ui_renderer, rect: ui_rect) {
 
 fn draw_brief(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64) {
     let panel = layout.brief
-    let x = panel.x + 20.0
-    let w = panel.w - 40.0
+    let pad = 20.0
+    let marker_top = 17.0
+    let title_top = 47.0
+    let title_sz = 29.0
+    let desc_top = 86.0
+    let desc_sz = 15.0
+    let prog_gap = 10.0
+    let bar_gap = 23.0
+    let top_gap = 44.0
+    let stop_gap = 31.0
+    let owner_sz = 19.0
+    let owner_step = 28.0
+    let req_sz = 14.0
+    let row_gap = 9.0
+    let msg_gap = 22.0
+    let radius = 25.0
+    if layout.compact {
+        pad = 14.0
+        marker_top = 12.0
+        title_top = 38.0
+        title_sz = 21.0
+        desc_top = 66.0
+        desc_sz = 13.0
+        prog_gap = 7.0
+        bar_gap = 19.0
+        top_gap = 34.0
+        stop_gap = 25.0
+        owner_sz = 15.0
+        owner_step = 22.0
+        req_sz = 13.0
+        row_gap = 6.0
+        msg_gap = 18.0
+        radius = 22.0
+    }
+    let x = panel.x + pad
+    let w = panel.w - pad * 2.0
     let level = level_index
     let requests = level_requests(level)
     let done = requests_met(level)
     let blocked = conflicts.mask != 0
     let solved = done == requests.size && !blocked && !dragging_piece
-    floating_card(r, panel, 25.0)
+    floating_card(r, panel, radius)
     let marker = translate(`第 {level + 1} 关 / 共 {level_total} 关`, `PUZZLE {level + 1} / {level_total}`)
     let marker_w = ui_text_width(r, marker, 12.0, interface_face())
-    ui_fill_round_rect(r, x, panel.y + 17.0, marker_w + 20.0, 23.0, 11.5, lavender, 0.8)
-    let marker_y = ui_text_v_center_y(r, panel.y + 17.0, 23.0, 12.0, interface_face())
-    ui_draw_text(r, x + 10.0, marker_y, marker, 12.0, lavender_ink, interface_face())
-    ui_draw_text(r, x, panel.y + 47.0, level_title(level), 29.0, ink, interface_face())
-    let description_h = ui_draw_text_wrapped(r, x, panel.y + 86.0, w, level_brief(level), 15.0, muted_ink, interface_face())
-    let progress_y = panel.y + 96.0 + description_h
-    ui_draw_text(r, x, progress_y, translate(`已满足 {done} / {requests.size} 项要求`, `{done} / {requests.size} requests met`), 14.0, mint_ink, interface_face())
-    ui_fill_round_rect(r, x, progress_y + 23.0, w, 7.0, 3.5, mint, 0.8)
+    ui_fill_round_rect(r, x, panel.y + marker_top, marker_w + 18.0, 22.0, 11.0, lavender, 0.8)
+    let marker_y = ui_text_v_center_y(r, panel.y + marker_top, 22.0, 12.0, interface_face())
+    ui_draw_text(r, x + 9.0, marker_y, marker, 12.0, lavender_ink, interface_face())
+    ui_draw_text(r, x, panel.y + title_top, level_title(level), title_sz, ink, interface_face())
+    let description_h = ui_draw_text_wrapped(r, x, panel.y + desc_top, w, level_brief(level), desc_sz, muted_ink, interface_face())
+    let progress_y = panel.y + desc_top + prog_gap + description_h
+    ui_draw_text(r, x, progress_y, translate(`已满足 {done} / {requests.size} 项要求`, `{done} / {requests.size} requests met`), req_sz, mint_ink, interface_face())
+    ui_fill_round_rect(r, x, progress_y + bar_gap, w, 6.0, 3.0, mint, 0.8)
     if done > 0 {
-        ui_fill_round_rect(r, x, progress_y + 23.0, w * (done as f64) / (requests.size as f64), 7.0, 3.5, 0xff9dca87u, 0.8)
+        ui_fill_round_rect(r, x, progress_y + bar_gap, w * (done as f64) / (requests.size as f64), 6.0, 3.0, 0xff9dca87u, 0.8)
     }
 
-    let content_top = progress_y + 44.0
-    let stop_y = layout.previous_button.y - 31.0
+    let content_top = progress_y + top_gap
+    let stop_y = layout.previous_button.y - stop_gap
     let y = content_top - brief_scroll
-    let last_owner = ""
-    ui_push_clip(r, x, content_top, w, stop_y - content_top)
+    let last_owner = -1
+    ui_push_clip(r, x, content_top, w, maximum(0.0, (stop_y - content_top) as f32) as f64)
     for i in 0 to requests.size {
         let task = requests[i]
         if task.owner != last_owner {
-            ui_draw_text(r, x, y, task.owner, 19.0, ink, interface_face())
-            y = y + 28.0
+            ui_draw_text(r, x, y, resident_name(task.owner), owner_sz, ink, interface_face())
+            y = y + owner_step
             last_owner = task.owner
         }
         let met = request_met(task.rule)
@@ -301,13 +458,13 @@ fn draw_brief(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64) {
             color = mint_ink
             bubble = mint
         }
-        ui_fill_circle(r, x + 8.0, y + 8.0, 8.0, bubble, 0.8)
+        ui_fill_circle(r, x + 8.0, y + 8.0, 7.5, bubble, 0.8)
         if met {
             ui_stroke_line(r, x + 4.5, y + 8.0, x + 7.0, y + 10.5, 1.7, mint_ink, 0.65)
             ui_stroke_line(r, x + 7.0, y + 10.5, x + 12.0, y + 5.0, 1.7, mint_ink, 0.65)
         }
-        let row = ui_draw_text_wrapped(r, x + 23.0, y, w - 23.0, request_text(task.rule), 14.0, color, interface_face())
-        y = y + row + 9.0
+        let row = ui_draw_text_wrapped(r, x + 22.0, y, w - 22.0, request_text(task.rule), req_sz, color, interface_face())
+        y = y + row + row_gap
     }
     ui_pop_clip(r)
     brief_scroll_limit = maximum(0.0, (y + brief_scroll - stop_y) as f32) as f64
@@ -321,13 +478,13 @@ fn draw_brief(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64) {
         message = translate("家具发生重叠，请移开红线标记的物件", "Move the striped items apart to finish.")
         message_color = conflict_ink
     }
-    ui_draw_text(r, x, layout.previous_button.y - 22.0, message, 12.0, message_color, interface_face())
+    ui_draw_text(r, x, layout.previous_button.y - msg_gap, message, 12.0, message_color, interface_face())
     if level > 0 {
-        editor_button(r, layout.previous_button, translate("上一关", "Previous"), false, in_rect(layout.previous_button, mx, my))
+        editor_button(r, layout.previous_button, translate("上一关", "Previous"), false, !touch_mode && in_rect(layout.previous_button, mx, my))
     }
-    editor_button(r, layout.restart_button, translate("重玩本关", "Restart"), false, in_rect(layout.restart_button, mx, my))
+    editor_button(r, layout.restart_button, translate("重玩本关", "Restart"), false, !touch_mode && in_rect(layout.restart_button, mx, my))
     if level < furthest_level && !blocked {
-        editor_button(r, layout.next_button, translate("下一关", "Next puzzle"), true, in_rect(layout.next_button, mx, my))
+        editor_button(r, layout.next_button, translate("下一关", "Next puzzle"), true, !touch_mode && in_rect(layout.next_button, mx, my))
     }
 }
 
@@ -347,55 +504,147 @@ fn draw_language_choice(r: ref ui_renderer, rect: ui_rect, label: str, face: i32
 
 fn draw_settings(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64) {
     floating_card(r, layout.settings_menu, 21.0)
-    ui_draw_text(r, layout.settings_menu.x + 17.0, layout.settings_menu.y + 15.0, translate("界面语言", "Language"), 17.0, ink, interface_face())
-    draw_language_choice(r, layout.chinese_option, "简体中文", UI_FONT_ZH, chinese_ui, in_rect(layout.chinese_option, mx, my))
-    draw_language_choice(r, layout.english_option, "English", UI_FONT_MAIN, !chinese_ui, in_rect(layout.english_option, mx, my))
+    let x = layout.settings_menu.x + 17.0
+    let head_sz = 17.0
+    if layout.compact { head_sz = 15.0 }
+    ui_draw_text(r, x, layout.chinese_option.y - 26.0, translate("界面语言", "Language"), head_sz, ink, interface_face())
+    draw_language_choice(r, layout.chinese_option, "简体中文", UI_FONT_ZH, chinese_ui, !touch_mode && in_rect(layout.chinese_option, mx, my))
+    draw_language_choice(r, layout.english_option, "English", UI_FONT_MAIN, !chinese_ui, !touch_mode && in_rect(layout.english_option, mx, my))
+    if layout.save_option.h > 0.0 {
+        let sep2_y = layout.save_option.y - 10.0
+        ui_stroke_line(r, layout.settings_menu.x + 14.0, sep2_y, layout.settings_menu.x + layout.settings_menu.w - 14.0, sep2_y, 1.0, paper_edge, 0.7)
+        editor_button(r, layout.save_option, translate("导出 PNG", "Save PNG"), false, !touch_mode && in_rect(layout.save_option, mx, my))
+    }
 }
 
-fn draw_editor(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64, is_cutaway: bool, orbiting: bool, spp: i32, notice: str) {
-    ui_begin_frame(r)
-    draw_brand(r, layout.brand)
-    floating_card(r, layout.toolbar, 23.0)
-    editor_button(r, layout.cut_button, translate("剖视", "Cutaway"), is_cutaway, in_rect(layout.cut_button, mx, my))
-    editor_button(r, layout.reset_button, translate("重置视角", "Reset view"), false, in_rect(layout.reset_button, mx, my))
-    editor_button(r, layout.save_button, translate("导出 PNG", "Save PNG"), false, in_rect(layout.save_button, mx, my))
-    editor_button(r, layout.brief_button, translate("委托", "Brief"), layout.has_brief, in_rect(layout.brief_button, mx, my))
-    editor_button(r, layout.settings_button, translate("设置", "Settings"), settings_open, in_rect(layout.settings_button, mx, my))
-    if layout.has_brief { draw_brief(r, layout, mx, my) }
+fn draw_rotate_pill(r: ref ui_renderer, rect: ui_rect, label: str, hovered: bool) {
+    floating_card(r, rect, rect.h * 0.5)
+    let inner = ui_rect { rect.x + 3.0, rect.y + 3.0, rect.w - 6.0, rect.h - 6.0 }
+    editor_button(r, inner, label, false, hovered)
+}
 
-    let status = translate("左键拖空白处环绕  /  右键拖拽水平平移  /  滚轮缩放", "Drag empty space to orbit  /  Right-drag to pan horizontally  /  Scroll to zoom")
-    if selected.item != 0 && !orbiting {
-        status = translate(`{item_name(selected.item)}  /  直接拖动调整`, `{item_name(selected.item)}  /  Drag the model`)
-        if mounted_on_wall(selected.item) {
-            status = translate(`{item_name(selected.item)}  /  拖过墙角可换墙`, `{item_name(selected.item)}  /  Drag across a corner to change walls`)
+lit icon_cutaway = 0
+lit icon_reset = 1
+lit icon_export = 2
+lit icon_brief = 3
+lit icon_sun = 4
+lit icon_moon = 5
+lit icon_settings = 6
+
+fn toolbar_icon(r: ref ui_renderer, rect: ui_rect, icon: i32, active: bool, mx: f64, my: f64) {
+    let fill = 0xfff6f1f6u
+    let color = ink
+    if active || (!touch_mode && in_rect(rect, mx, my)) {
+        fill = lavender
+        color = lavender_ink
+    }
+    ui_fill_round_rect(r, rect.x, rect.y, rect.w, rect.h, rect.h * 0.5, fill, 0.8)
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    let stroke = 1.55
+    let feather = 0.65
+    if icon == icon_cutaway {
+        let outline = [x, y - 8.0, x + 7.0, y - 4.0, x + 7.0, y + 4.0, x, y + 8.0, x - 7.0, y + 4.0, x - 7.0, y - 4.0, x, y - 8.0]
+        let top_edges = [x - 7.0, y - 4.0, x, y, x + 7.0, y - 4.0]
+        ui_stroke_polyline(r, outline, 7, stroke, color, feather)
+        ui_stroke_polyline(r, top_edges, 3, stroke, color, feather)
+        ui_stroke_line(r, x, y + 3.5, x, y + 8.0, stroke, color, feather)
+    } else if icon == icon_reset || icon == icon_moon {
+        let points = [f64](34)
+        let start = -1.52
+        let span = 5.15
+        if icon == icon_moon {
+            start = -1.45
+            span = -4.55
         }
-        if selected.item >= sofa_item && selected.item < art_item {
-            status = translate(`{item_name(selected.item)}  /  直接拖动  /  按 Q 或 E 旋转`, `{item_name(selected.item)}  /  Drag the model  /  Q or E to turn`)
+        for i in 0 to 17 {
+            let angle = start + span * (i as f64) / 16.0
+            points[i * 2] = x + 7.0 * cos(angle)
+            points[i * 2 + 1] = y + 7.0 * sin(angle)
+        }
+        ui_stroke_polyline(r, points, 17, stroke, color, feather)
+        if icon == icon_reset {
+            let arrow = [x - 8.0, y - 5.5, x - 6.2, y - 2.0, x - 2.5, y - 3.8]
+            ui_stroke_polyline(r, arrow, 3, stroke, color, feather)
+        } else {
+            let inner_curve = [points[0], points[1], x - 2.7, y - 2.4, x - 1.2, y + 1.0, x + 2.3, y + 2.4, points[32], points[33]]
+            ui_stroke_polyline(r, inner_curve, 5, stroke, color, feather)
+        }
+    } else if icon == icon_export {
+        let tray = [x - 7.0, y + 2.0, x - 7.0, y + 7.0, x + 7.0, y + 7.0, x + 7.0, y + 2.0]
+        let arrow = [x - 4.0, y - 2.0, x, y + 2.0, x + 4.0, y - 2.0]
+        ui_stroke_polyline(r, tray, 4, stroke, color, feather)
+        ui_stroke_line(r, x, y - 8.0, x, y + 2.0, stroke, color, feather)
+        ui_stroke_polyline(r, arrow, 3, stroke, color, feather)
+    } else if icon == icon_brief {
+        ui_stroke_round_rect(r, x - 6.0, y - 8.0, 12.0, 16.0, 2.0, stroke, color, feather)
+        for i in 0 to 3 {
+            let py = y - 4.0 + (i as f64) * 4.0
+            ui_stroke_line(r, x - 2.8, py, x + 2.8, py, stroke, color, feather)
+        }
+    } else {
+        ui_stroke_circle(r, x, y, 4.2, stroke, color, feather)
+        let inner = 6.4
+        let outer = 8.7
+        if icon == icon_settings {
+            ui_stroke_circle(r, x, y, 7.0, stroke, color, feather)
+            inner = 7.0
+            outer = 8.9
+        }
+        for i in 0 to 8 {
+            let a = (i as f64) * 0.7853981634
+            let dx = cos(a)
+            let dy = sin(a)
+            ui_stroke_line(r, x + dx * inner, y + dy * inner, x + dx * outer, y + dy * outer, stroke, color, feather)
         }
     }
+}
+
+fn draw_editor(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64, is_cutaway: bool, night: bool, fps: i32, spp: i32, notice: str, now: f64) {
+    ui_begin_frame(r)
+    draw_residents(r, layout, mx, my, now)
+    draw_brand(r, layout.brand)
+    floating_card(r, layout.toolbar, layout.toolbar.h * 0.48)
+    toolbar_icon(r, layout.cut_button, icon_cutaway, is_cutaway, mx, my)
+    toolbar_icon(r, layout.reset_button, icon_reset, false, mx, my)
+    toolbar_icon(r, layout.save_button, icon_export, false, mx, my)
+    toolbar_icon(r, layout.brief_button, icon_brief, layout.has_brief, mx, my)
+    let lighting_icon = icon_sun
+    if night { lighting_icon = icon_moon }
+    toolbar_icon(r, layout.lighting_button, lighting_icon, night, mx, my)
+    toolbar_icon(r, layout.settings_button, icon_settings, settings_open, mx, my)
+    if layout.has_brief { draw_brief(r, layout, mx, my) }
+
+    if rotatable_selected() && layout.rotate_left_button.w > 0.0 {
+        draw_rotate_pill(r, layout.rotate_left_button, translate("左转", "Turn L"), !touch_mode && in_rect(layout.rotate_left_button, mx, my))
+        draw_rotate_pill(r, layout.rotate_right_button, translate("右转", "Turn R"), !touch_mode && in_rect(layout.rotate_right_button, mx, my))
+    }
+
+    let status = notice
     let status_color = muted_ink
-    if !layout.has_brief && conflicts.mask != 0 {
+    if status == "" && !layout.has_brief && conflicts.mask != 0 {
         status = translate("家具发生重叠，请移开红线标记的物件", "Move the striped items apart to finish.")
         status_color = conflict_ink
     }
-    if notice != "" {
-        status = notice
-        status_color = muted_ink
-    }
-    if layout.status.w >= 210.0 {
-        let rect = layout.status
-        floating_card(r, rect, 18.0)
-        ui_push_clip(r, rect.x + 14.0, rect.y, rect.w - 28.0, rect.h)
-        let y = ui_text_v_center_y(r, rect.y, rect.h, 13.0, interface_face())
-        ui_draw_text(r, rect.x + 15.0, y, status, 13.0, status_color, interface_face())
+    if status != "" {
+        let x = layout.brand.x
+        let y = layout.brand.y + layout.brand.h + 8.0
+        let text_width = ui_text_width(r, status, 13.0, interface_face())
+        let w = minimum((layout.preview.w - x * 2.0) as f32, (text_width + 26.0) as f32) as f64
+        let rect = ui_rect { x, y, w, 34.0 }
+        floating_card(r, rect, 17.0)
+        ui_push_clip(r, x + 13.0, y, w - 26.0, rect.h)
+        let text_y = ui_text_v_center_y(r, y, rect.h, 13.0, interface_face())
+        ui_draw_text(r, x + 13.0, text_y, status, 13.0, status_color, interface_face())
         ui_pop_clip(r)
     }
-    let samples = layout.samples
-    floating_card(r, samples, 18.0)
-    let details = translate(`{spp} 样本`, `{spp} SPP`)
-    let width = ui_text_width(r, details, 13.0, interface_face())
-    let sample_y = ui_text_v_center_y(r, samples.y, samples.h, 13.0, interface_face())
-    ui_draw_text(r, samples.x + (samples.w - width) * 0.5, sample_y, details, 13.0, mint_ink, interface_face())
+    let stats = layout.render_stats
+    ui_fill_round_rect(r, stats.x, stats.y, stats.w, stats.h, 6.0, 0xd9231913u, 0.8)
+    let row_height = (stats.h - 4.0) * 0.5
+    let fps_y = ui_text_v_center_y(r, stats.y + 2.0, row_height, 12.0, UI_FONT_MONO)
+    let spp_y = ui_text_v_center_y(r, stats.y + 2.0 + row_height, row_height, 12.0, UI_FONT_MONO)
+    ui_draw_text(r, stats.x + 9.0, fps_y, `FPS: {fps}`, 12.0, debug_green, UI_FONT_MONO)
+    ui_draw_text(r, stats.x + 9.0, spp_y, `SPP: {spp}`, 12.0, debug_green, UI_FONT_MONO)
     if settings_open { draw_settings(r, layout, mx, my) }
     ui_flush_overlay(r, ui_color_rgba { 1.0, 1.0, 1.0, 1.0 })
 }

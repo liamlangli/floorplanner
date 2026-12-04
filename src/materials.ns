@@ -62,6 +62,9 @@ fn material_at_surface(finish: i32, p: float3, n: float3, rug_x: f32, rug_z: f32
     } else if finish == frame_white {
         color = make_float3(0.84, 0.81, 0.72)
         roughness = 0.37
+    } else if finish == ceiling_diffuser {
+        color = make_float3(0.82, 0.79, 0.72)
+        roughness = 0.66
     } else if finish == linen || finish == olive || finish == terracotta || finish == rug {
         color = make_float3(0.68, 0.55, 0.397)
         if finish == olive { color = make_float3(0.19, 0.243, 0.102) }
