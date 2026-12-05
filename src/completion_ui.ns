@@ -4,7 +4,7 @@ use ui
 struct completion_layout {
     panel: ui_rect,
     edit: ui_rect,
-    next: ui_rect
+    home: ui_rect
 }
 
 let completion_open = false
@@ -16,13 +16,9 @@ fn completion_layout_for(width: f64, height: f64, now: f64) completion_layout {
     let lift = 24.0 * (1.0 - smooth_unit(((now - completion_start) / 0.26) as f32) as f64)
     let panel = ui_rect { (width - w) * 0.5, (height - 232.0) * 0.5 + lift, w, 232.0 }
     let y = panel.y + panel.h - 64.0
-    let edit = ui_rect { panel.x + 18.0, y, w - 36.0, 46.0 }
-    let next = ui_rect { 0.0, 0.0, 0.0, 0.0 }
-    if room_can_advance() {
-        edit.w = (edit.w - 10.0) * 0.5
-        next = ui_rect { edit.x + edit.w + 10.0, y, edit.w, edit.h }
-    }
-    return completion_layout { panel, edit, next }
+    let edit = ui_rect { panel.x + 18.0, y, (w - 46.0) * 0.5, 46.0 }
+    let home = ui_rect { edit.x + edit.w + 10.0, y, edit.w, edit.h }
+    return completion_layout { panel, edit, home }
 }
 
 fn draw_confetti(r: ref ui_renderer, elapsed: f64) {
@@ -79,17 +75,14 @@ fn draw_completion(r: ref ui_renderer, now: f64, mx: f64, my: f64) {
     draw_confetti(r, now - completion_start)
     floating_card(r, panel, 22.0)
     ui_fill_circle(r, cx, panel.y + 42.0, 21.0, mint, 0.8)
-    let check = [cx - 9.0, panel.y + 42.0, cx - 2.5, panel.y + 48.0, cx + 9.0, panel.y + 36.0]
-    ui_stroke_polyline(r, check, 3, 3.0, mint_ink, 0.65)
+    draw_centered_icon(r, icon_check, cx, panel.y + 42.0, 28.0)
     let face = interface_face()
     let title = translate("任务完成", "Room complete")
     let title_w = ui_text_width(r, title, 28.0, face)
     ui_draw_text(r, cx - title_w * 0.5, panel.y + 67.0, title, 28.0, ink, face)
-    let detail = level_title(level_index)
+    let detail = translate(`报酬已到账  +${commission_fee(level_index)}`, `Payment received  +${commission_fee(level_index)}`)
     let detail_w = ui_text_width(r, detail, 16.0, face)
-    ui_draw_text(r, cx - detail_w * 0.5, panel.y + 115.0, detail, 16.0, muted_ink, face)
-    editor_button(r, layout.edit, translate("继续编辑", "Keep editing"), layout.next.w == 0.0, !touch_mode && in_rect(layout.edit, mx, my))
-    if layout.next.w > 0.0 {
-        editor_button(r, layout.next, translate("下一关", "Next room"), true, !touch_mode && in_rect(layout.next, mx, my))
-    }
+    ui_draw_text(r, cx - detail_w * 0.5, panel.y + 115.0, detail, 16.0, mint_ink, face)
+    editor_button(r, layout.edit, translate("继续编辑", "Keep editing"), false, !touch_mode && in_rect(layout.edit, mx, my))
+    editor_button(r, layout.home, translate("回家", "Go home"), true, !touch_mode && in_rect(layout.home, mx, my))
 }

@@ -1,0 +1,186 @@
+use std
+use os
+use simd
+
+lit home_monitor_x = 2.22
+lit home_monitor_y = 1.26
+lit home_monitor_z = -2.08
+lit home_monitor_width = 0.79
+lit home_monitor_height = 0.57
+lit computer_seconds = 0.80
+lit iris_close_seconds = 0.43
+lit iris_open_seconds = 0.50
+lit no_commission = -1
+lit desktop_app = 0
+lit email_app = 1
+lit ledger_app = 2
+
+// The initial job is followed by three pairs and a final solo commission.
+let commission_batches = [0, 1, 1, 2, 2, 3, 3, 4]
+let home_finishes = [sage_paint, blush_paint, honey_paint, blue_paint, botanical_wallpaper]
+let at_home = false
+let home_editing = false
+let home_finish_index = 0
+let home_has_layout = false
+let home_mounts = level_mounts { 0, 0.0, 0.0, 0, 0.0, 0.0 }
+let home_furniture = [float3](movable_furniture_count)
+let career_path = ""
+let computer_open = false
+let computer_amount = 0.0
+let active_computer_app = desktop_app
+let mail_selected = no_commission
+let mail_page = 0
+let launch_order = no_commission
+let iris_started: f64 = 0.0
+let iris_radius = 1.0
+
+struct commission_plan {
+    room: room_bounds,
+    walls: [room_partition],
+    window_face: i32,
+    window_u: f32
+}
+
+let commission_plans = [commission_plan](level_total)
+
+fn commission_fee(index: i32) i32 {
+    return 250 + index * 100
+}
+
+fn player_balance() i32 {
+    let balance = 0
+    for i in 0 to level_total {
+        if complete_levels[i] { balance = balance + commission_fee(i) }
+    }
+    return balance
+}
+
+fn order_available(index: i32) bool {
+    let batch = commission_batches[index]
+    for i in 0 to index {
+        if commission_batches[i] < batch && !complete_levels[i] { return false }
+    }
+    return true
+}
+
+fn available_order_count() i32 {
+    let count = 0
+    for i in 0 to level_total {
+        if order_available(i) && !complete_levels[i] { count = count + 1 }
+    }
+    return count
+}
+
+fn capture_commission_plans() {
+    for i in 0 to level_total {
+        reset_puzzle(i)
+        commission_plans[i] = commission_plan { current_room(), partitions, window_wall, window_center }
+    }
+}
+
+fn set_up_home() {
+    at_home = true
+    home_editing = false
+    init_plan()
+    wall_finish = honey_paint
+    accent_finish = home_finishes[home_finish_index]
+    place_furniture(sofa_item, -0.60, -1.73)
+    place_furniture(table_item, -0.73, -0.15)
+    place_furniture(rug_item, -0.74, 0.05)
+    place_furniture(plant_item, -2.55, -1.77)
+    art_center = -0.65
+    if home_has_layout { apply_layout(home_mounts, home_furniture, 0) }
+}
+
+fn remember_home() {
+    home_has_layout = true
+    home_mounts = capture_mounts()
+    capture_furniture(home_furniture, 0)
+}
+
+fn layout_save_text(mounts: level_mounts, furniture: [float3], first: i32) str {
+    let data = `{mounts.window_wall} {ftos(mounts.window_center as f64)} {ftos(mounts.window_sill as f64)} {mounts.art_wall} {ftos(mounts.art_center as f64)} {ftos(mounts.art_y as f64)}`
+    for i in first to first + movable_furniture_count {
+        let pose = furniture[i]
+        data = `{data} {ftos(pose.x as f64)} {ftos(pose.y as f64)} {ftos(pose.z as f64)}`
+    }
+    return data
+}
+
+fn save_career() {
+    if career_path == "" { return }
+    let data = `1 {home_finish_index} `
+    if home_has_layout {
+        data = `{data}1 {layout_save_text(home_mounts, home_furniture, 0)} `
+    } else {
+        data = `{data}0 `
+    }
+    for i in 0 to level_total {
+        let flags = 0
+        if complete_levels[i] { flags = flags | 1 }
+        if saved_layouts[i] { flags = flags | 2 }
+        data = `{data}{flags} `
+        if saved_layouts[i] {
+            data = `{data}{layout_save_text(saved_mounts[i], saved_furniture, i * movable_furniture_count)} `
+        }
+    }
+    os_write_file_atomic(career_path, data)
+}
+
+fn read_saved_layout(values: [f32], start: i32, furniture: [float3], first: i32) level_mounts {
+    let offset = start + 6
+    for i in first to first + movable_furniture_count {
+        furniture[i] = make_float3(values[offset], values[offset + 1], values[offset + 2])
+        offset = offset + 3
+    }
+    return level_mounts { values[start] as i32, values[start + 1], values[start + 2], values[start + 3] as i32, values[start + 4], values[start + 5] }
+}
+
+fn load_career() {
+    let folder = os_app_data_dir("Room Briefs")
+    if folder == "" { return }
+    career_path = `{folder}/career`
+    let data = os_read_file(career_path)
+    let length = utf8_len(data)
+    if length <= 0 || length > 16000 { return }
+    let stride = 6 + movable_furniture_count * 3
+    let values = [f32](3 + level_total + (level_total + 1) * stride)
+    let count = 0
+    let start = 0
+    for i in 0 to length {
+        if substr(data, i, 1) != " " { continue }
+        if count >= values.size || i == start { return }
+        values[count] = stof(substr(data, start, i - start)) as f32
+        count = count + 1
+        start = i + 1
+    }
+    if start != length || count < 3 + level_total || values[0] != 1.0 { return }
+    // Validate the record lengths before changing any active progress.
+    let home_saved = values[2] == 1.0
+    let offset = 3
+    if home_saved { offset = offset + stride }
+    for i in 0 to level_total {
+        if offset >= count || values[offset] < 0.0 || values[offset] > 3.0 { return }
+        let flags = values[offset] as i32
+        offset = offset + 1
+        if (flags & 2) != 0 { offset = offset + stride }
+    }
+    if offset != count { return }
+    home_finish_index = between(values[1], 0.0, (home_finishes.size - 1) as f32) as i32
+    offset = 3
+    if home_saved {
+        home_has_layout = true
+        home_mounts = read_saved_layout(values, offset, home_furniture, 0)
+        offset = offset + stride
+    }
+    for i in 0 to level_total {
+        let flags = values[offset] as i32
+        offset = offset + 1
+        complete_levels[i] = (flags & 1) != 0
+        if (flags & 2) != 0 {
+            saved_layouts[i] = true
+            saved_mounts[i] = read_saved_layout(values, offset, saved_furniture, i * movable_furniture_count)
+            offset = offset + stride
+        }
+    }
+}

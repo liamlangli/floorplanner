@@ -108,10 +108,22 @@ let multi_touch_lock = false
 let scrolling_brief = false
 let brief_touch_y: f64 = 0.0
 let pending_save_from_menu = false
+let home_camera_yaw = default_yaw
+let home_camera_pitch = default_pitch
+let home_camera_center = float3 { 0.0, 0.80, -0.12 }
+let home_camera_distance = 10.6
+let computer_press = float2 { -1000.0, -1000.0 }
+let frame_time: f64 = 0.0
 
 fn init_renderer(interactive: bool) bool {
     mobile_viewport = interactive && os_platform() == OS_PLATFORM_IOS
-    if interactive { reset_puzzle(0) } else { init_plan() }
+    if interactive {
+        capture_commission_plans()
+        set_up_home()
+        reset_camera()
+    } else {
+        init_plan()
+    }
     build_room()
     let flags = GPU_MEM_SHARED | GPU_MEM_FRAMES
     shape_gpu = gpu_malloc((shape_limit * shape_stride * 4) as u64, flags, "editable room shape geometry")
@@ -464,7 +476,7 @@ fn export_png(path: str, color: u32) bool {
 
 fn reset_camera() {
     yaw = default_yaw
-    if level_index >= 5 { yaw = -default_yaw }
+    if !at_home && level_index >= 5 { yaw = -default_yaw }
     pitch = default_pitch
     zoom = default_zoom
     let scale = maximum((room_right - room_left) / studio_width, (room_front - room_back) / studio_depth)
@@ -568,68 +580,177 @@ fn draw_display_triangle(shader_id: u32, root: [f32], width: i32, height: i32) {
     gpu_pass_end()
 }
 
-fn prepare_editor_level(target: i32, restart: bool) {
-    if restart {
-        reset_puzzle(target)
-    } else {
-        change_puzzle(target)
-    }
+fn prepare_workspace() {
     brief_open = false
+    brief_playing = false
     completion_open = false
+    settings_open = false
     reset_camera()
     cutaway = true
     selected.item = 0
     dragging_piece = false
+    detached_item = 0
     scene_press_pending = false
     scrolling_brief = false
     camera_drag_button = 0
+    build_room()
+    invalidate_rc_scene(true)
+    reset_lighting()
+    static_depth_dirty = true
+    tracing_motion = false
+    last_motion = 0.0
+    night_intro_held = false
+    export_result = 0
 }
 
-fn draw_front_screen(v: ref view, ui: ref ui_renderer, width: f64, height: f64, elapsed: f64, press: float2, release: float2, current: float2) {
-    let cursor = VIEW_CURSOR_ARROW
-    if current_screen == screen_splash {
-        if splash_start == 0.0 { splash_start = elapsed }
-        draw_splash(ui, width, height)
-        if editor_renderer_ready && (elapsed - splash_start >= splash_seconds || v.mouse_released) {
-            current_screen = screen_levels
-        }
+fn return_home() {
+    save_puzzle_layout()
+    save_career()
+    set_up_home()
+    prepare_workspace()
+}
+
+fn open_computer() {
+    remember_home()
+    save_career()
+    home_camera_yaw = yaw
+    // Use the equivalent heading closest to the screen's frontal camera.
+    if home_camera_yaw > pi { home_camera_yaw = home_camera_yaw - 2.0 * pi }
+    home_camera_pitch = pitch
+    home_camera_center = orbit_center
+    home_camera_distance = orbit_radius
+    computer_open = true
+    active_computer_app = desktop_app
+    mail_selected = no_commission
+    mail_page = 0
+    selected.item = 0
+    scene_press_pending = false
+    settings_open = false
+}
+
+fn update_computer_camera(layout: workspace_layout, width: f64, height: f64, elapsed: f64) bool {
+    let target = 0.0
+    if computer_open { target = 1.0 }
+    let before = computer_amount
+    let step = minimum((elapsed / computer_seconds) as f32, 0.10)
+    if target > before {
+        computer_amount = minimum(target, before + step)
     } else {
-        let menu = level_menu_layout_for(width, height)
-        let hovered = selectable_level_at(menu, current.x as f64, current.y as f64)
-        if hovered != no_level { cursor = VIEW_CURSOR_POINTER }
-        if multi_touch_lock { pressed_level = no_level }
-        if v.mouse_pressed && !multi_touch_lock {
-            pressed_level = selectable_level_at(menu, press.x as f64, press.y as f64)
-        }
-        if v.mouse_released {
-            let target = selectable_level_at(menu, release.x as f64, release.y as f64)
-            if target != no_level && target == pressed_level && !multi_touch_lock {
-                let entering_room = !room_entered || target != level_index
-                if entering_room {
-                    prepare_editor_level(target, !room_entered)
-                    build_room()
-                    invalidate_rc_scene(true)
-                    reset_lighting()
-                    static_depth_dirty = true
-                    tracing_motion = false
-                    last_motion = 0.0
-                    night_intro_held = false
-                    export_result = 0
-                }
-                show_level_brief(entering_room)
-                room_entered = true
-                current_screen = screen_room
-                fps_window_start = 0.0
-                fps_frame_count = 0
-            }
-            pressed_level = no_level
-        }
-        if !v.mouse_down { pressed_level = no_level }
-        draw_level_menu(ui, menu, hovered)
+        computer_amount = maximum(target, before - step)
     }
-    view_set_cursor(v, cursor)
-    view_input_reset(v)
-    gpu_commit()
+    if computer_amount == before && !computer_open { return false }
+    let t = smooth_unit(computer_amount)
+    let preview = layout.preview
+    let screen = monitor_rect(width, height)
+    let spread = zoom * maximum(1.0, (1.01 * preview.h / preview.w) as f32)
+    let distance = home_monitor_height * preview.h as f32 / (2.0 * spread * screen.h as f32)
+    yaw = blend(home_camera_yaw, 0.0, t)
+    pitch = blend(home_camera_pitch, 0.0, t)
+    let scale = home_monitor_height / screen.h as f32
+    let offset_x = ((width - preview.w) * 0.5 - preview.x) as f32 * scale
+    let offset_y = ((height - preview.h) * 0.5 - preview.y) as f32 * scale
+    let desk_center = make_float3(home_monitor_x - offset_x, home_monitor_y + offset_y, home_monitor_z)
+    orbit_center = add3(mul3(home_camera_center, 1.0 - t), mul3(desk_center, t))
+    let radius = blend(home_camera_distance, distance, t)
+    let changed = computer_amount != before || abs(orbit_radius - radius) > 0.0001
+    orbit_radius = radius
+    return changed
+}
+
+fn update_commission_transition(now: f64) {
+    if iris_started == 0.0 { return }
+    let age = now - iris_started
+    if launch_order != no_commission {
+        iris_radius = 1.0 - smooth_unit((age / iris_close_seconds) as f32)
+        if age < iris_close_seconds { return }
+        let index = launch_order
+        launch_order = no_commission
+        iris_started = now
+        computer_open = false
+        computer_amount = 0.0
+        at_home = false
+        open_puzzle(index)
+        prepare_workspace()
+        save_puzzle_layout()
+        save_career()
+        show_level_brief(true)
+    } else {
+        iris_radius = smooth_unit((age / iris_open_seconds) as f32)
+        if age >= iris_open_seconds { iris_started = 0.0 }
+    }
+}
+
+fn step_back_from_computer() {
+    if mail_selected != no_commission {
+        mail_selected = no_commission
+    } else if active_computer_app != desktop_app {
+        active_computer_app = desktop_app
+    } else {
+        computer_open = false
+    }
+    scrolling_brief = false
+}
+
+fn update_computer(v: ref view, layout: computer_layout, press: float2, release: float2, mx: f64, my: f64, now: f64) bool {
+    if !computer_open || computer_amount < 1.0 || iris_started != 0.0 { return false }
+    if view_take_key_press(v, key_escape) >= 0 {
+        step_back_from_computer()
+        return false
+    }
+    let x = release.x as f64
+    let y = release.y as f64
+    if v.mouse_pressed { computer_press = press }
+    let clicked = v.mouse_released && !multi_touch_lock && within_click_radius(computer_press, release)
+    if clicked && in_rect(layout.back, x, y) {
+        step_back_from_computer()
+        return true
+    }
+    if active_computer_app == desktop_app {
+        if clicked && in_rect(layout.email, x, y) {
+            active_computer_app = email_app
+            mail_page = 0
+        } else if clicked && in_rect(layout.ledger, x, y) {
+            active_computer_app = ledger_app
+            mail_page = 0
+        }
+        return in_rect(layout.back, mx, my) || in_rect(layout.email, mx, my) || in_rect(layout.ledger, mx, my)
+    }
+    if mail_selected != no_commission {
+        update_brief_scroll(v, layout.body, press.x as f64, press.y as f64, mx, my)
+        if clicked && in_rect(layout.launch, x, y) && order_available(mail_selected) {
+            launch_order = mail_selected
+            iris_started = now
+        }
+        return in_rect(layout.back, mx, my) || in_rect(layout.launch, mx, my)
+    }
+    let ledger = active_computer_app == ledger_app
+    let orders = mail_orders(ledger)
+    let per_page = mail_page_size(layout)
+    let last_page = maximum(0.0, ((orders.size - 1) / per_page) as f32) as i32
+    if mail_page > last_page { mail_page = last_page }
+    if clicked && mail_page > 0 && in_rect(layout.previous, x, y) {
+        mail_page = mail_page - 1
+        return true
+    }
+    if clicked && mail_page < last_page && in_rect(layout.next, x, y) {
+        mail_page = mail_page + 1
+        return true
+    }
+    if !ledger {
+        for i in 0 to per_page {
+            let slot = mail_page * per_page + i
+            if slot >= orders.size { break }
+            let row = mail_row(layout, i)
+            if clicked && in_rect(row, x, y) {
+                mail_selected = orders[slot]
+                brief_scroll = 0.0
+                brief_scroll_limit = 0.0
+                return true
+            }
+            if in_rect(row, mx, my) && !v.mouse_released { return true }
+        }
+    }
+    return in_rect(layout.back, mx, my) || (mail_page > 0 && in_rect(layout.previous, mx, my)) || (mail_page < last_page && in_rect(layout.next, mx, my))
 }
 
 fn update_brief_scroll(v: ref view, body: ui_rect, click_x: f64, click_y: f64, mx: f64, my: f64) {
@@ -655,7 +776,7 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     let w = v.framebuffer_width
     let h = v.framebuffer_height
     if canvas_width <= 0 || canvas_height <= 0 || w <= 0 || h <= 0 { return }
-    if !editor_renderer_ready && splash_start != 0.0 {
+    if !editor_renderer_ready {
         if !init_renderer(true) {
             print("Could not initialize the GPU path tracer.\n")
             view_close(v)
@@ -664,6 +785,9 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
         editor_renderer_ready = true
     }
     let elapsed = os_time()
+    let delta_time = elapsed - frame_time
+    frame_time = elapsed
+    update_commission_transition(elapsed)
     let dragged_last_frame = dragging_piece
     let max_touches = active_touches
     for i in 0 to view_input_count(v) {
@@ -699,10 +823,6 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     let release = current
     if v.mouse_pressed { press = left_event_position(v, ui, VIEW_INPUT_PHASE_BEGAN, current) }
     if v.mouse_released { release = left_event_position(v, ui, VIEW_INPUT_PHASE_ENDED, current) }
-    if current_screen != screen_room {
-        draw_front_screen(v, ui, canvas_width as f64, canvas_height as f64, elapsed, press, release, current)
-        return
-    }
     if fps_window_start == 0.0 {
         fps_window_start = elapsed
     } else {
@@ -717,20 +837,25 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     let surf = ui_surface_rect(ui)
     let surface = ui_rect { surf.x, surf.y, surf.w, surf.h }
     let layout = editor_layout(surface, canvas_width as f64, canvas_height as f64)
+    let computer_busy = computer_open || computer_amount > 0.0
+    let computer = computer_layout_for(canvas_width as f64, canvas_height as f64)
+    let computer_hovered = computer_busy && update_computer(v, computer, press, release, mx, my, elapsed)
+    let computer_camera_changed = computer_busy && update_computer_camera(layout, canvas_width as f64, canvas_height as f64, delta_time)
+    let overlay_blocks_input = computer_busy || iris_started != 0.0
     let click_x = press.x as f64
     let click_y = press.y as f64
     let completion_was_open = completion_open
-    let result_next = false
+    let result_home = false
     let over_result_edit = false
-    let over_result_next = false
+    let over_result_home = false
     if completion_was_open {
         let result = completion_layout_for(canvas_width as f64, canvas_height as f64, elapsed)
-        let clicked_result = v.mouse_pressed && !multi_touch_lock
+        let clicked_result = v.mouse_pressed && !multi_touch_lock && !overlay_blocks_input
         over_result_edit = in_rect(result.edit, click_x, click_y)
-        over_result_next = in_rect(result.next, click_x, click_y)
+        over_result_home = in_rect(result.home, click_x, click_y)
         let confirm = view_take_key_press(v, key_dialog_enter) >= 0
-        result_next = room_can_advance() && ((clicked_result && over_result_next) || confirm)
-        if result_next || (clicked_result && over_result_edit) || confirm || view_take_key_press(v, key_escape) >= 0 {
+        result_home = !overlay_blocks_input && ((clicked_result && over_result_home) || confirm)
+        if result_home || (clicked_result && over_result_edit) || confirm || view_take_key_press(v, key_escape) >= 0 {
             completion_open = false
         }
     }
@@ -741,13 +866,12 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     if brief_was_open && dialogue_was_playing {
         dialog = brief_slide_card(dialog, brief_card_amount(elapsed))
     }
-    let over_previous = brief_was_open && !dialogue_was_playing && level_index > 0 && in_rect(dialog.previous, click_x, click_y)
     let over_restart = brief_was_open && !dialogue_was_playing && in_rect(dialog.restart, click_x, click_y)
     let over_replay = brief_was_open && !dialogue_was_playing && in_rect(dialog.replay, click_x, click_y)
     let over_dialog_action = brief_was_open && (!dialogue_was_playing || brief_exit_start < 0.0) && brief_action_at(dialog, dialogue_was_playing, click_x, click_y)
-    let clicked_dialog = brief_was_open && v.mouse_pressed && !multi_touch_lock
-    let brief_key = view_take_key_press(v, key_brief) >= 0
-    if brief_was_open {
+    let clicked_dialog = brief_was_open && v.mouse_pressed && !multi_touch_lock && !overlay_blocks_input
+    let brief_key = !overlay_blocks_input && view_take_key_press(v, key_brief) >= 0
+    if brief_was_open && !overlay_blocks_input {
         let dismiss = brief_key || view_take_key_press(v, key_escape) >= 0
         if dialogue_was_playing {
             if dismiss {
@@ -770,44 +894,51 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     }
 
     let menu_consumed_click = false
-    if !brief_was_open && !completion_was_open && !multi_touch_lock { menu_consumed_click = update_settings(v, layout, click_x, click_y) }
+    if !overlay_blocks_input && !brief_was_open && !completion_was_open && !multi_touch_lock { menu_consumed_click = update_settings(v, layout, click_x, click_y) }
     if menu_consumed_click {
         layout = editor_layout(surface, canvas_width as f64, canvas_height as f64)
         chips = task_strip(ui, layout)
     }
-    let clicked_room = !brief_was_open && !completion_was_open && v.mouse_pressed && !menu_consumed_click && !multi_touch_lock
+    let clicked_room = !overlay_blocks_input && !brief_was_open && !completion_was_open && v.mouse_pressed && !menu_consumed_click && !multi_touch_lock
     let chip_index = task_chip_at(chips, click_x, click_y)
-    let next_chip = chip_index >= 0 && chips[chip_index].kind == task_next
-    let over_next = room_can_advance() && ((brief_was_open && !dialogue_was_playing && in_rect(dialog.next, click_x, click_y)) || (!brief_was_open && next_chip))
-    let over_levels = !brief_was_open && !completion_was_open && in_rect(layout.levels_button, click_x, click_y)
+    let action = workspace_home_action(layout)
+    let over_action = (!at_home || home_editing) && in_rect(action, click_x, click_y)
+    let controls = home_controls_for(canvas_width as f64, canvas_height as f64)
+    let over_home_control = over_home_controls(controls, click_x, click_y)
     let navigation_ready = !dragging_piece && camera_drag_button == 0
-    if clicked_room && over_levels && navigation_ready {
-        current_screen = screen_levels
-        pressed_level = no_level
-        scene_press_pending = false
-        draw_level_menu(ui, level_menu_layout_for(canvas_width as f64, canvas_height as f64), no_level)
+    if result_home || (!at_home && clicked_room && over_action && navigation_ready) {
+        return_home()
         view_input_reset(v)
         gpu_commit()
         return
     }
-    if navigation_ready && !brief_was_open && !completion_was_open && (brief_key || (clicked_room && chip_index >= 0 && !next_chip)) {
+    if clicked_room && over_home_control && navigation_ready {
+        if in_rect(controls.edit, click_x, click_y) {
+            home_editing = !home_editing
+            selected.item = 0
+            scene_press_pending = false
+        } else {
+            open_computer()
+        }
+    }
+    if !at_home && navigation_ready && !brief_was_open && !completion_was_open && (brief_key || (clicked_room && chip_index >= 0)) {
         show_level_brief(false)
     }
-    let room_gestures = !brief_was_open && !brief_open && !completion_was_open
+    let room_gestures = !overlay_blocks_input && !computer_open && !brief_was_open && !brief_open && !completion_was_open
     let room_input = room_gestures && !multi_touch_lock
     let clicked = clicked_room && room_input
     let over_settings = room_input && in_rect(layout.settings_button, click_x, click_y)
     let over_menu_option = room_input && settings_open && (in_rect(layout.chinese_option, mx, my) || in_rect(layout.english_option, mx, my) || (layout.save_option.h > 0.0 && in_rect(layout.save_option, mx, my)))
-    let changed = false
+    let changed = computer_camera_changed
     let over_cut = room_input && in_rect(layout.cut_button, click_x, click_y)
     let over_reset = room_input && in_rect(layout.reset_button, click_x, click_y)
     let over_save = room_input && in_rect(layout.save_button, click_x, click_y)
     let over_lighting = room_input && in_rect(layout.lighting_button, click_x, click_y)
     let over_rot_left = room_input && rotatable_selected() && in_rect(layout.rotate_left_button, click_x, click_y)
     let over_rot_right = room_input && rotatable_selected() && in_rect(layout.rotate_right_button, click_x, click_y)
-    let over_scene = room_input && in_rect(layout.preview, mx, my) && !over_hud(layout, chips, mx, my) && !menu_consumed_click && !settings_open
-    let press_on_scene = clicked && !settings_open && in_rect(layout.preview, click_x, click_y) && !over_hud(layout, chips, click_x, click_y)
-    let release_on_scene = room_input && !settings_open && in_rect(layout.preview, release.x as f64, release.y as f64) && !over_hud(layout, chips, release.x as f64, release.y as f64)
+    let over_scene = room_input && in_rect(layout.preview, mx, my) && !over_hud(layout, chips, mx, my) && !over_home_controls(controls, mx, my) && !menu_consumed_click && !settings_open
+    let press_on_scene = clicked && !settings_open && in_rect(layout.preview, click_x, click_y) && !over_hud(layout, chips, click_x, click_y) && !over_home_control
+    let release_on_scene = room_input && !settings_open && in_rect(layout.preview, release.x as f64, release.y as f64) && !over_hud(layout, chips, release.x as f64, release.y as f64) && !over_home_controls(controls, release.x as f64, release.y as f64)
     let night_changed = false
     let night_settled = false
     if night_transition_start != 0.0 {
@@ -846,11 +977,13 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     if v.mouse_released && camera_drag_button != 2 { pointer = release }
     let begin_orbit = false
     if room_input && camera_drag_button == 0 && !dragging_piece {
-        begin_orbit = update_scene_gesture(v, ui, layout.preview, cam, cutaway, press, pointer, press_on_scene, release_on_scene)
+        let scene_gesture = update_scene_gesture(v, ui, layout.preview, cam, cutaway, press, pointer, press_on_scene, release_on_scene)
+        begin_orbit = scene_gesture == scene_gesture_orbit
+        if scene_gesture == scene_gesture_computer { open_computer() }
     }
-    let camera_changed = false
+    let camera_changed = computer_camera_changed
     if room_input { camera_changed = update_camera(v, layout.preview, cam, pointer, over_scene, begin_orbit) }
-    if room_gestures && (camera_changed || has_pinch || has_pan) {
+    if camera_changed || (room_gestures && (has_pinch || has_pan)) {
         camera_changed = true
         changed = true
     }
@@ -865,30 +998,40 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
         if rotate_piece(selected.item, item_yaw[selected.item] + turn) { geometry_changed = true }
     }
 
-    let level_reset = false
-    if result_next || (clicked_dialog && (over_previous || over_restart || over_next)) || (clicked && over_next && navigation_ready && !geometry_changed) {
-        let target = level_index
-        if over_previous { target = target - 1 }
-        if over_next || result_next { target = target + 1 }
-        prepare_editor_level(target, over_restart)
-        if !over_restart { show_level_brief(true) }
+    let level_reset = clicked_dialog && over_restart
+    let change_finish = at_home && clicked && over_action && navigation_ready
+    if level_reset {
+        reset_puzzle(level_index)
+        prepare_workspace()
         cam = orbit_camera(layout)
         geometry_changed = true
-        level_reset = true
+    }
+    if change_finish {
+        home_finish_index = (home_finish_index + 1) % home_finishes.size
+        accent_finish = home_finishes[home_finish_index]
+        geometry_changed = true
     }
     let want_detached = 0
     if dragging_piece && detachable_item(selected.item) { want_detached = selected.item }
     let detached_changed = want_detached != detached_item
     detached_item = want_detached
-    if geometry_changed { build_room() }
+    if geometry_changed && !level_reset { build_room() }
     let non_detached_geometry = geometry_changed && detached_item == 0 && !detached_changed
     let dropped_piece = had_piece_drag && !dragging_piece
-    if !level_reset && !dragging_piece && (geometry_changed || dropped_piece) && register_solution() {
-        completion_open = true
-        completion_start = elapsed
-        settings_open = false
-        scene_press_pending = false
-        camera_drag_button = 0
+    if !dragging_piece && (geometry_changed || dropped_piece) {
+        if at_home {
+            remember_home()
+        } else {
+            if !level_reset && register_solution() {
+                completion_open = true
+                completion_start = elapsed
+                settings_open = false
+                scene_press_pending = false
+                camera_drag_button = 0
+            }
+            save_puzzle_layout()
+        }
+        save_career()
     }
     if room_input && (view_take_key_press(v, key_cutaway) >= 0 || (clicked && over_cut)) {
         cutaway = !cutaway
@@ -901,7 +1044,9 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
         changed = true
     }
     let cursor = VIEW_CURSOR_ARROW
-    if over_levels || over_cut || over_reset || over_save || over_lighting || (room_input && chip_index >= 0) || over_settings || over_menu_option || over_rot_left || over_rot_right || over_previous || over_restart || (!completion_was_open && over_next) || over_dialog_action || over_replay || over_result_edit || over_result_next { cursor = VIEW_CURSOR_POINTER }
+    if computer_hovered || (room_input && (over_action || over_home_controls(controls, mx, my))) || over_cut || over_reset || over_save || over_lighting ||
+        (room_input && chip_index >= 0) || over_settings || over_menu_option || over_rot_left || over_rot_right ||
+        over_restart || over_dialog_action || over_replay || over_result_edit || over_result_home { cursor = VIEW_CURSOR_POINTER }
     if dragging_piece || camera_drag_button != 0 { cursor = VIEW_CURSOR_MOVE }
     view_set_cursor(v, cursor)
     view_input_reset(v)
@@ -1080,7 +1225,11 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     let notice = ""
     if export_result < 0 { notice = translate("PNG 导出失败", "PNG export failed") }
     if export_result > 0 { notice = translate("已保存到文稿中的 Floor Plan 文件夹", "Saved in Documents/Floor Plan") }
-    draw_editor(ui, layout, mx, my, cutaway, night_target, frame_rate, sample_count, notice)
+    if computer_open && computer_amount >= 1.0 {
+        draw_computer(ui, computer, mx, my)
+    } else {
+        draw_editor(ui, layout, mx, my, cutaway, night_target, frame_rate, sample_count, notice)
+    }
     gpu_commit()
 }
 
@@ -1152,7 +1301,10 @@ fn render_file() i32 {
 
 fn main() i32 {
     if os_env("NS_ARG0") == "--render" { return render_file() }
+    if os_env("NS_ARG0") == "--bake-icons" { return bake_game_icons(false) }
+    if os_env("NS_ARG0") == "--bake-furniture-icons" { return bake_game_icons(true) }
     load_language()
+    load_career()
     let v = view_create(translate("房间委托", "Room Briefs"), 1360, 855)
     view_set_app_name(v, "Room Briefs")
     view_set_title(v, translate("房间委托", "Room Briefs"))
@@ -1162,7 +1314,6 @@ fn main() i32 {
         return 1
     }
     let ui = ui_renderer_create(v)
-    splash_atlas = ui_atlas_load(ui, resource_path("res/icon.png", "icon.png"))
     let allo_json = resource_path("res/font/allo/RoomBriefsLatin.json", "allo/RoomBriefsLatin.json")
     let allo_image = resource_path("res/font/allo/RoomBriefsLatin.png", "allo/RoomBriefsLatin.png")
     if os_file_size(allo_image) < 0 || !ui_load_font(ui, allo_json, allo_image) {

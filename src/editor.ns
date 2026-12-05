@@ -15,10 +15,13 @@ lit mint_ink = 0xff48672du
 lit peach = 0xffdee9ffu
 lit conflict_ink = 0xff3a3ac4u
 lit debug_green = 0xff91ff72u
+lit scene_gesture_none = 0
+lit scene_gesture_orbit = 1
+lit scene_gesture_computer = 2
 
 struct workspace_layout {
     preview: ui_rect,
-    levels_button: ui_rect,
+    wallet: ui_rect,
     toolbar: ui_rect,
     cut_button: ui_rect,
     reset_button: ui_rect,
@@ -55,7 +58,7 @@ fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
     if !compact {
         let brand_width = 112.0
         if chinese_ui { brand_width = 100.0 }
-        let levels_button = ui_rect { 18.0, 16.0, brand_width, 48.0 }
+        let wallet = ui_rect { 18.0, 16.0, brand_width, 48.0 }
         let toolbar_width: f64 = 246.0
         let toolbar = ui_rect { width - toolbar_width - 18.0, 16.0, toolbar_width, 48.0 }
         let part = (toolbar.w - 16.0) / 5.0
@@ -78,7 +81,7 @@ fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
             rot_left = ui_rect { 18.0, rot_y, 96.0, 38.0 }
             rot_right = ui_rect { 122.0, rot_y, 96.0, 38.0 }
         }
-        return workspace_layout { preview, levels_button, toolbar, cut, reset, save, lighting, settings, menu, zh_option, en_option, empty, rot_left, rot_right, render_stats, false }
+        return workspace_layout { preview, wallet, toolbar, cut, reset, save, lighting, settings, menu, zh_option, en_option, empty, rot_left, rot_right, render_stats, false }
     }
 
     let pad = 12.0
@@ -89,8 +92,8 @@ fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
         top_y = 6.0
         bar_size = 42.0
     }
-    let levels_button = ui_rect { pad, top_y, 82.0, bar_size }
-    let toolbar_w = width - pad * 2.0 - levels_button.w - 8.0
+    let wallet = ui_rect { pad, top_y, 82.0, bar_size }
+    let toolbar_w = width - pad * 2.0 - wallet.w - 8.0
     toolbar_w = minimum(246.0, toolbar_w as f32) as f64
     let toolbar = ui_rect { width - toolbar_w - pad, top_y, toolbar_w, bar_size }
     let part = (toolbar.w - 12.0) / 5.0
@@ -134,6 +137,7 @@ fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
     let rot_left = empty
     let rot_right = empty
     let rot_y = bottom_y - 44.0
+    if at_home && portrait { rot_y = rot_y - 16.0 }
     if portrait {
         let rot_x = (width - 202.0) * 0.5
         rot_left = ui_rect { rot_x, rot_y, 96.0, 38.0 }
@@ -142,7 +146,7 @@ fn editor_layout(preview: ui_rect, width: f64, height: f64) workspace_layout {
         rot_left = ui_rect { pad, rot_y, 88.0, 36.0 }
         rot_right = ui_rect { pad + 96.0, rot_y, 88.0, 36.0 }
     }
-    return workspace_layout { preview, levels_button, toolbar, cut, reset, save, lighting, settings, menu, zh_option, en_option, save_option, rot_left, rot_right, render_stats, true }
+    return workspace_layout { preview, wallet, toolbar, cut, reset, save, lighting, settings, menu, zh_option, en_option, save_option, rot_left, rot_right, render_stats, true }
 }
 
 fn in_rect(r: ui_rect, x: f64, y: f64) bool {
@@ -154,7 +158,8 @@ fn rotatable_selected() bool {
 }
 
 fn over_hud(layout: workspace_layout, chips: [task_chip], x: f64, y: f64) bool {
-    if in_rect(layout.levels_button, x, y) || in_rect(layout.toolbar, x, y) { return true }
+    if in_rect(layout.wallet, x, y) || in_rect(layout.toolbar, x, y) { return true }
+    if (!at_home || home_editing) && in_rect(workspace_home_action(layout), x, y) { return true }
     if task_chip_at(chips, x, y) >= 0 { return true }
     if settings_open && in_rect(layout.settings_menu, x, y) { return true }
     if rotatable_selected() && (in_rect(layout.rotate_left_button, x, y) || in_rect(layout.rotate_right_button, x, y)) { return true }
@@ -206,23 +211,24 @@ fn pointer_crossed_radius(v: ref view, ui: ref ui_renderer, origin: float2, curr
 }
 
 // Returns true when the gesture should become a camera orbit.
-fn update_scene_gesture(v: ref view, ui: ref ui_renderer, preview: ui_rect, cam: camera, cutaway: bool, press: float2, current: float2, press_on_scene: bool, release_on_scene: bool) bool {
+fn update_scene_gesture(v: ref view, ui: ref ui_renderer, preview: ui_rect, cam: camera, cutaway: bool, press: float2, current: float2, press_on_scene: bool, release_on_scene: bool) i32 {
     if v.mouse_right_down || v.mouse_right_pressed {
         scene_press_pending = false
-        return false
+        return scene_gesture_none
     }
     if v.mouse_pressed {
         scene_press_pending = press_on_scene
         if scene_press_pending { scene_press_origin = press }
     }
-    if !scene_press_pending { return false }
+    if !scene_press_pending { return scene_gesture_none }
 
     if pointer_crossed_radius(v, ui, scene_press_origin, current) {
         scene_press_pending = false
+        if at_home && !home_editing { return scene_gesture_orbit }
         let origin_screen = scene_screen(preview, scene_press_origin.x as f64, scene_press_origin.y as f64)
         let origin_ray = pointer_ray(cam, origin_screen.x, origin_screen.y)
         let grabbed = drag_selected_hit(origin_ray, selected.item, cutaway)
-        if grabbed.item == 0 { return true }
+        if grabbed.item == 0 { return scene_gesture_orbit }
         dragging_piece = true
         grab_point = grabbed.point
         grab_original = model_position(grabbed.item)
@@ -234,13 +240,18 @@ fn update_scene_gesture(v: ref view, ui: ref ui_renderer, preview: ui_rect, cam:
         if release_on_scene {
             let released_screen = scene_screen(preview, current.x as f64, current.y as f64)
             let released_ray = pointer_ray(cam, released_screen.x, released_screen.y)
-            selected = pick_scene(released_ray, cutaway)
-            if !edit_allowed(selected.item) { selected.item = 0 }
+            let picked = pick_scene(released_ray, cutaway)
+            if at_home && !home_editing {
+                if picked.item == console_item { return scene_gesture_computer }
+            } else {
+                selected = picked
+                if !edit_allowed(selected.item) { selected.item = 0 }
+            }
         }
     } else if !v.mouse_down {
         scene_press_pending = false
     }
-    return false
+    return scene_gesture_none
 }
 
 fn update_piece_drag(v: ref view, preview: ui_rect, cam: camera, current: float2, cutaway: bool) bool {
@@ -287,29 +298,6 @@ fn editor_button(r: ref ui_renderer, rect: ui_rect, label: str, active: bool, ho
     ui_draw_text(r, rect.x + (rect.w - w) * 0.5, y, label, size, color, interface_face())
 }
 
-fn draw_house_mark(r: ref ui_renderer, x: f64, y: f64, scale: f64) {
-    ui_fill_round_rect(r, x, y, 32.0 * scale, 32.0 * scale, 13.0 * scale, peach, 0.75)
-    ui_fill_round_rect(r, x + 9.0 * scale, y + 14.0 * scale, 14.0 * scale, 11.0 * scale, 3.0 * scale, lavender_ink, 0.9)
-    let roof = [x + 7.0 * scale, y + 15.0 * scale, x + 16.0 * scale, y + 8.0 * scale, x + 25.0 * scale, y + 15.0 * scale]
-    ui_stroke_polyline(r, roof, 3, 2.5 * scale, lavender_ink, 0.75)
-    ui_fill_round_rect(r, x + 14.0 * scale, y + 19.0 * scale, 4.0 * scale, 6.0 * scale, 1.5 * scale, peach, 0.65)
-}
-
-fn draw_levels_button(r: ref ui_renderer, rect: ui_rect, hovered: bool) {
-    floating_card(r, rect, rect.h * 0.48)
-    let icon_x = rect.x + 12.0
-    let icon_y = rect.y + (rect.h - 15.0) * 0.5
-    let color = ink
-    if hovered { color = lavender_ink }
-    for i in 0 to 4 {
-        let x = icon_x + (i % 2) as f64 * 8.0
-        let y = icon_y + (i / 2) as f64 * 8.0
-        ui_fill_round_rect(r, x, y, 6.0, 6.0, 1.4, color, 0.65)
-    }
-    let label_y = ui_text_v_center_y(r, rect.y, rect.h, 15.0, interface_face())
-    ui_draw_text(r, rect.x + 35.0, label_y, translate("选关", "Levels"), 15.0, color, interface_face())
-}
-
 fn draw_language_choice(r: ref ui_renderer, rect: ui_rect, label: str, face: i32, chosen: bool, hovered: bool) {
     if chosen || hovered {
         let fill = 0xfff6f1f6u
@@ -320,8 +308,9 @@ fn draw_language_choice(r: ref ui_renderer, rect: ui_rect, label: str, face: i32
     ui_draw_text(r, rect.x + 12.0, y, label, 15.0, ink, face)
     let dot_x = rect.x + rect.w - 18.0
     let dot_y = rect.y + rect.h * 0.5
-    ui_stroke_circle(r, dot_x, dot_y, 6.0, 1.3, lavender_ink, 0.7)
-    if chosen { ui_fill_circle(r, dot_x, dot_y, 3.4, lavender_ink, 0.7) }
+    let icon = icon_radio
+    if chosen { icon = icon_radio_chosen }
+    draw_centered_icon(r, icon, dot_x, dot_y, 18.0)
 }
 
 fn draw_settings(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64) {
@@ -345,90 +334,31 @@ fn draw_rotate_pill(r: ref ui_renderer, rect: ui_rect, label: str, hovered: bool
     editor_button(r, inner, label, false, hovered)
 }
 
-lit icon_cutaway = 0
-lit icon_reset = 1
-lit icon_export = 2
-lit icon_sun = 4
-lit icon_moon = 5
-lit icon_settings = 6
-
 fn toolbar_icon(r: ref ui_renderer, rect: ui_rect, icon: i32, active: bool, mx: f64, my: f64) {
     let fill = 0xfff6f1f6u
-    let color = ink
-    if active || (!touch_mode && in_rect(rect, mx, my)) {
-        fill = lavender
-        color = lavender_ink
-    }
+    if active || (!touch_mode && in_rect(rect, mx, my)) { fill = lavender }
     ui_fill_round_rect(r, rect.x, rect.y, rect.w, rect.h, rect.h * 0.5, fill, 0.8)
-    let x = rect.x + rect.w * 0.5
-    let y = rect.y + rect.h * 0.5
-    let stroke = 1.55
-    let feather = 0.65
-    if icon == icon_cutaway {
-        let outline = [x, y - 8.0, x + 7.0, y - 4.0, x + 7.0, y + 4.0, x, y + 8.0, x - 7.0, y + 4.0, x - 7.0, y - 4.0, x, y - 8.0]
-        let top_edges = [x - 7.0, y - 4.0, x, y, x + 7.0, y - 4.0]
-        ui_stroke_polyline(r, outline, 7, stroke, color, feather)
-        ui_stroke_polyline(r, top_edges, 3, stroke, color, feather)
-        ui_stroke_line(r, x, y + 3.5, x, y + 8.0, stroke, color, feather)
-    } else if icon == icon_reset || icon == icon_moon {
-        let points = [f64](34)
-        let start = -1.52
-        let span = 5.15
-        if icon == icon_moon {
-            start = -1.45
-            span = -4.55
-        }
-        for i in 0 to 17 {
-            let angle = start + span * (i as f64) / 16.0
-            points[i * 2] = x + 7.0 * cos(angle)
-            points[i * 2 + 1] = y + 7.0 * sin(angle)
-        }
-        ui_stroke_polyline(r, points, 17, stroke, color, feather)
-        if icon == icon_reset {
-            let arrow = [x - 8.0, y - 5.5, x - 6.2, y - 2.0, x - 2.5, y - 3.8]
-            ui_stroke_polyline(r, arrow, 3, stroke, color, feather)
-        } else {
-            let inner_curve = [points[0], points[1], x - 2.7, y - 2.4, x - 1.2, y + 1.0, x + 2.3, y + 2.4, points[32], points[33]]
-            ui_stroke_polyline(r, inner_curve, 5, stroke, color, feather)
-        }
-    } else if icon == icon_export {
-        let tray = [x - 7.0, y + 2.0, x - 7.0, y + 7.0, x + 7.0, y + 7.0, x + 7.0, y + 2.0]
-        let arrow = [x - 4.0, y - 2.0, x, y + 2.0, x + 4.0, y - 2.0]
-        ui_stroke_polyline(r, tray, 4, stroke, color, feather)
-        ui_stroke_line(r, x, y - 8.0, x, y + 2.0, stroke, color, feather)
-        ui_stroke_polyline(r, arrow, 3, stroke, color, feather)
-    } else {
-        ui_stroke_circle(r, x, y, 4.2, stroke, color, feather)
-        let inner = 6.4
-        let outer = 8.7
-        if icon == icon_settings {
-            ui_stroke_circle(r, x, y, 7.0, stroke, color, feather)
-            inner = 7.0
-            outer = 8.9
-        }
-        for i in 0 to 8 {
-            let a = (i as f64) * 0.7853981634
-            let dx = cos(a)
-            let dy = sin(a)
-            ui_stroke_line(r, x + dx * inner, y + dy * inner, x + dx * outer, y + dy * outer, stroke, color, feather)
-        }
-    }
+    draw_centered_icon(r, icon, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, 24.0)
 }
 
 fn draw_editor(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64, is_cutaway: bool, night: bool, fps: i32, spp: i32, notice: str) {
     ui_begin_frame(r)
     if completion_open {
         draw_completion(r, os_time(), mx, my)
+        draw_wallet(r, layout.wallet)
+        draw_iris(r)
         ui_flush_overlay(r, ui_color_rgba { 1.0, 1.0, 1.0, 1.0 })
         return
     }
     if brief_open && brief_playing {
         let dialog = level_brief_layout(ui_canvas_width(r) as f64, ui_canvas_height(r) as f64)
         draw_level_brief(r, dialog, mx, my)
+        draw_wallet(r, layout.wallet)
+        draw_iris(r)
         ui_flush_overlay(r, ui_color_rgba { 1.0, 1.0, 1.0, 1.0 })
         return
     }
-    draw_levels_button(r, layout.levels_button, !touch_mode && in_rect(layout.levels_button, mx, my))
+    draw_wallet(r, layout.wallet)
     floating_card(r, layout.toolbar, layout.toolbar.h * 0.48)
     toolbar_icon(r, layout.cut_button, icon_cutaway, is_cutaway, mx, my)
     toolbar_icon(r, layout.reset_button, icon_reset, false, mx, my)
@@ -437,8 +367,18 @@ fn draw_editor(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64, i
     if night { lighting_icon = icon_moon }
     toolbar_icon(r, layout.lighting_button, lighting_icon, night, mx, my)
     toolbar_icon(r, layout.settings_button, icon_settings, settings_open, mx, my)
-    let chips = task_strip(r, layout)
-    draw_task_strip(r, chips, mx, my)
+    let action = workspace_home_action(layout)
+    if at_home {
+        if home_editing {
+            editor_button(r, action, translate("换墙面", "Wall finish"), false, !touch_mode && in_rect(action, mx, my))
+        }
+        let controls = home_controls_for(ui_canvas_width(r) as f64, ui_canvas_height(r) as f64)
+        draw_home_control(r, controls.edit, true, mx, my)
+        draw_home_control(r, controls.computer, false, mx, my)
+    } else {
+        editor_button(r, action, translate("回家", "Go home"), false, !touch_mode && in_rect(action, mx, my))
+        draw_task_strip(r, task_strip(r, layout), mx, my)
+    }
 
     if rotatable_selected() && layout.rotate_left_button.w > 0.0 {
         draw_rotate_pill(r, layout.rotate_left_button, translate("左转", "Turn L"), !touch_mode && in_rect(layout.rotate_left_button, mx, my))
@@ -446,9 +386,8 @@ fn draw_editor(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64, i
     }
 
     if notice != "" {
-        let x = layout.levels_button.x
-        let last_chip = chips[chips.size - 1].rect
-        let y = last_chip.y + last_chip.h + 8.0
+        let x = layout.wallet.x
+        let y = action.y + action.h + 7.0
         let text_width = ui_text_width(r, notice, 13.0, interface_face())
         let w = minimum((layout.preview.w - x * 2.0) as f32, (text_width + 26.0) as f32) as f64
         let rect = ui_rect { x, y, w, 34.0 }
@@ -459,16 +398,19 @@ fn draw_editor(r: ref ui_renderer, layout: workspace_layout, mx: f64, my: f64, i
         ui_pop_clip(r)
     }
     let stats = layout.render_stats
-    ui_fill_round_rect(r, stats.x, stats.y, stats.w, stats.h, 6.0, 0xd9231913u, 0.8)
-    let row_height = (stats.h - 4.0) * 0.5
-    let fps_y = ui_text_v_center_y(r, stats.y + 2.0, row_height, 12.0, UI_FONT_MONO)
-    let spp_y = ui_text_v_center_y(r, stats.y + 2.0 + row_height, row_height, 12.0, UI_FONT_MONO)
-    ui_draw_text(r, stats.x + 9.0, fps_y, `FPS: {fps}`, 12.0, debug_green, UI_FONT_MONO)
-    ui_draw_text(r, stats.x + 9.0, spp_y, `SPP: {spp}`, 12.0, debug_green, UI_FONT_MONO)
+    if !at_home {
+        ui_fill_round_rect(r, stats.x, stats.y, stats.w, stats.h, 6.0, 0xd9231913u, 0.8)
+        let row_height = (stats.h - 4.0) * 0.5
+        let fps_y = ui_text_v_center_y(r, stats.y + 2.0, row_height, 12.0, UI_FONT_MONO)
+        let spp_y = ui_text_v_center_y(r, stats.y + 2.0 + row_height, row_height, 12.0, UI_FONT_MONO)
+        ui_draw_text(r, stats.x + 9.0, fps_y, `FPS: {fps}`, 12.0, debug_green, UI_FONT_MONO)
+        ui_draw_text(r, stats.x + 9.0, spp_y, `SPP: {spp}`, 12.0, debug_green, UI_FONT_MONO)
+    }
     if settings_open { draw_settings(r, layout, mx, my) }
     if brief_open {
         let dialog = level_brief_layout(ui_canvas_width(r) as f64, ui_canvas_height(r) as f64)
         draw_level_brief(r, dialog, mx, my)
     }
+    draw_iris(r)
     ui_flush_overlay(r, ui_color_rgba { 1.0, 1.0, 1.0, 1.0 })
 }

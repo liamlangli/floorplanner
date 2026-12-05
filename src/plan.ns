@@ -218,7 +218,7 @@ fn move_plan_item(item: i32, x: f32, z: f32) bool {
 }
 
 fn edit_allowed(item: i32) bool {
-    return item >= window_item && item < item_total
+    return item >= window_item && item < item_total && (!at_home || (home_editing && item != console_item))
 }
 
 fn rotate_piece(item: i32, angle: f32) bool {

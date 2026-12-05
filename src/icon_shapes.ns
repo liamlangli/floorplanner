@@ -1,0 +1,192 @@
+use std
+use simd
+use shader
+
+fn icon_disc(p: float2, x: f32, y: f32, radius: f32) f32 {
+    let dx = p.x - x
+    let dy = p.y - y
+    return unit_sqrt(dx * dx + dy * dy) - radius
+}
+
+fn icon_stroke(p: float2, ax: f32, ay: f32, bx: f32, by: f32, radius: f32) f32 {
+    let dx = bx - ax
+    let dy = by - ay
+    let t = clamp_unit(((p.x - ax) * dx + (p.y - ay) * dy) / (dx * dx + dy * dy))
+    return icon_disc(p, ax + t * dx, ay + t * dy, radius)
+}
+
+fn icon_box(p: float2, x: f32, y: f32, w: f32, h: f32, radius: f32) f32 {
+    let dx = abs(p.x - x) - w + radius
+    let dy = abs(p.y - y) - h + radius
+    let ox = maximum(0.0, dx)
+    let oy = maximum(0.0, dy)
+    return unit_sqrt(ox * ox + oy * oy) + minimum(maximum(dx, dy), 0.0) - radius
+}
+
+fn icon_arc(p: float2, radius: f32, thickness: f32, start: f32, end: f32) f32 {
+    let angle = atan2(p.y as f64, p.x as f64) as f32
+    if angle < start { angle = angle + 6.28318531 }
+    if angle <= end { return abs(icon_disc(p, 0.0, 0.0, radius)) - thickness }
+    let ax = radius * cos(start as f64) as f32
+    let ay = radius * sin(start as f64) as f32
+    let bx = radius * cos(end as f64) as f32
+    let by = radius * sin(end as f64) as f32
+    return minimum(icon_disc(p, ax, ay, thickness), icon_disc(p, bx, by, thickness))
+}
+
+fn decorate_icon_profile(p: float2) f32 {
+    let diagonal = 0.70710678
+    let pencil = make_float2((p.x + p.y) * diagonal, (p.y - p.x) * diagonal)
+    let ruler = make_float2(-pencil.y, pencil.x)
+    let ruler_body = icon_box(ruler, 0.0, 0.0, 0.93, 0.24, 0.07)
+    let tick_a = icon_stroke(ruler, -0.66, 0.24, -0.66, 0.08, 0.057)
+    let tick_b = icon_stroke(ruler, 0.43, 0.24, 0.43, 0.10, 0.057)
+    let tick_c = icon_stroke(ruler, 0.70, 0.24, 0.70, 0.04, 0.057)
+    let ticks = minimum(tick_a, minimum(tick_b, tick_c))
+    let cut_ruler = maximum(maximum(ruler_body, -ticks), 0.28 - abs(pencil.y))
+
+    let shaft = icon_box(pencil, -0.04, 0.0, 0.57, 0.16, 0.055)
+    let tip_sides = (abs(pencil.y) - 0.53 * (pencil.x + 0.91)) * 0.8836
+    let tip = maximum(tip_sides, pencil.x + 0.56)
+    let eraser = icon_box(pencil, 0.75, 0.0, 0.15, 0.16, 0.075)
+    return minimum(cut_ruler, minimum(shaft, minimum(tip, eraser)))
+}
+
+fn computer_icon_profile(p: float2) f32 {
+    let outer = icon_box(p, 0.0, 0.18, 0.82, 0.55, 0.17)
+    let glass = icon_box(p, 0.0, 0.21, 0.61, 0.38, 0.095)
+    let screen = maximum(outer, -glass)
+    let stand = icon_stroke(p, 0.0, -0.32, 0.0, -0.61, 0.11)
+    let base = icon_stroke(p, -0.30, -0.66, 0.30, -0.66, 0.10)
+    return minimum(screen, minimum(stand, base))
+}
+
+fn icon_profile(icon: i32, p: float2) f32 {
+    if icon == icon_cutaway {
+        let q = make_float2(abs(p.x), p.y)
+        let upper = icon_stroke(q, 0.0, 0.72, 0.64, 0.35, 0.093)
+        let side = icon_stroke(q, 0.64, 0.35, 0.64, -0.34, 0.093)
+        let base = icon_stroke(q, 0.64, -0.34, 0.0, -0.72, 0.093)
+        let top = icon_stroke(q, 0.64, 0.35, 0.0, -0.04, 0.093)
+        let center = icon_stroke(q, 0.0, -0.04, 0.0, -0.72, 0.093)
+        return minimum(minimum(upper, side), minimum(base, minimum(top, center)))
+    }
+    if icon == icon_reset {
+        let arc = icon_arc(p, 0.60, 0.115, 1.74, 6.74)
+        let upper = icon_stroke(p, 0.42, 0.50, 0.73, 0.49, 0.11)
+        let lower = icon_stroke(p, 0.42, 0.50, 0.40, 0.19, 0.11)
+        return minimum(arc, minimum(upper, lower))
+    }
+    if icon == icon_export {
+        let q = make_float2(abs(p.x), p.y)
+        let tray = icon_stroke(q, 0.62, -0.18, 0.62, -0.61, 0.12)
+        let base = icon_stroke(p, -0.62, -0.61, 0.62, -0.61, 0.12)
+        let stem = icon_stroke(p, 0.0, 0.69, 0.0, -0.23, 0.12)
+        let tip = icon_stroke(q, 0.32, 0.10, 0.0, -0.23, 0.12)
+        return minimum(minimum(tray, base), minimum(stem, tip))
+    }
+    if icon == icon_moon {
+        let outside = icon_disc(p, 0.0, 0.0, 0.77)
+        let inside = icon_disc(p, 0.37, 0.32, 0.70)
+        return maximum(outside, -inside)
+    }
+    if icon == icon_sun || icon == icon_settings {
+        let distance = icon_disc(p, 0.0, 0.0, 0.38)
+        let inner = 0.57
+        if icon == icon_settings {
+            distance = icon_disc(p, 0.0, 0.0, 0.61)
+            inner = 0.49
+        }
+        for i in 0 to 8 {
+            let angle = i as f64 * 0.78539816
+            let x = cos(angle) as f32
+            let y = sin(angle) as f32
+            distance = minimum(distance, icon_stroke(p, x * inner, y * inner, x * 0.73, y * 0.73, 0.105))
+        }
+        if icon == icon_settings { distance = maximum(distance, -icon_disc(p, 0.0, 0.0, 0.29)) }
+        return distance
+    }
+    if icon == icon_levels {
+        return icon_box(make_float2(abs(p.x), abs(p.y)), 0.39, 0.39, 0.29, 0.29, 0.10)
+    }
+    if icon == icon_radio || icon == icon_radio_chosen {
+        let ring = abs(icon_disc(p, 0.0, 0.0, 0.61)) - 0.095
+        if icon == icon_radio_chosen { return minimum(ring, icon_disc(p, 0.0, 0.0, 0.35)) }
+        return ring
+    }
+    if icon == icon_progress {
+        let outer = icon_box(p, 0.0, 0.0, 0.57, 0.75, 0.17)
+        let upper = icon_box(p, 0.0, 0.23, 0.30, 0.075, 0.075)
+        let lower = icon_box(p, -0.08, -0.10, 0.22, 0.075, 0.075)
+        return maximum(outer, -minimum(upper, lower))
+    }
+    if icon == icon_next {
+        return icon_stroke(make_float2(p.x, abs(p.y)), -0.27, 0.56, 0.31, 0.0, 0.145)
+    }
+    if icon == icon_check {
+        let a = icon_stroke(p, -0.66, 0.0, -0.22, -0.43, 0.14)
+        let b = icon_stroke(p, -0.22, -0.43, 0.64, 0.46, 0.14)
+        return minimum(a, b)
+    }
+    if icon == icon_down {
+        return icon_stroke(make_float2(abs(p.x), p.y), 0.62, 0.23, 0.0, -0.32, 0.16)
+    }
+    if icon == icon_house {
+        let room = icon_box(p, 0.0, -0.16, 0.56, 0.49, 0.16)
+        let roof = icon_stroke(make_float2(abs(p.x), p.y), 0.0, 0.68, 0.68, 0.14, 0.14)
+        let door = icon_box(p, 0.0, -0.57, 0.20, 0.35, 0.08)
+        return maximum(minimum(room, roof), -door)
+    }
+    if icon == icon_decorate { return decorate_icon_profile(p) }
+    if icon == icon_computer { return computer_icon_profile(p) }
+    return 2.0
+}
+
+fn ui_icon_material_light(n: float3, eye: float3, key: float3, fill: float3, albedo: float3, roughness: f32) float3 {
+    let half_vector = normalize3(add3(eye, key))
+    let diffuse = 0.30 + 0.42 * clamp_unit(dot3(n, fill)) + 0.90 * clamp_unit(dot3(n, key))
+    let gloss = maximum(1.0, 2.0 / (roughness * roughness) - 2.0)
+    let highlight = pow(clamp_unit(dot3(n, half_vector)) as f64, gloss as f64) as f32
+    let grazing = 1.0 - clamp_unit(dot3(n, eye))
+    // Broaden the grazing falloff so the environment reflection survives icon downscaling.
+    let fresnel = grazing * grazing * grazing
+    let reflected = 0.14 * highlight + 0.23 * fresnel
+    return add3(mul3(albedo, diffuse), mul3(make_float3(0.96, 0.98, 1.0), reflected))
+}
+
+fn cs_ui_icon() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    if x >= icon_tile || y >= icon_tile { return }
+    let icon = shader_root_f32(0) as i32
+    let albedo = make_float3(shader_root_f32(1), shader_root_f32(2), shader_root_f32(3))
+    let roughness = shader_root_f32(4)
+    let eye = make_float3(0.0, 0.0, 1.0)
+    let key = normalize3(make_float3(-0.42, 0.54, 0.73))
+    let fill = normalize3(make_float3(0.68, 0.63, -0.38))
+    let bevel = 0.13
+    let eps = 0.003
+    let color = make_float3(0.0, 0.0, 0.0)
+    let covered = 0
+    for sy in 0 to 4 {
+        for sx in 0 to 4 {
+            let p = icon_sample_point(x, y, sx, sy)
+            let d = icon_profile(icon, p)
+            if d > 0.0 { continue }
+            // Front intersection of a rounded extrusion of the 2D SDF.
+            let normal = eye
+            if d > -bevel {
+                let east = icon_profile(icon, make_float2(p.x + eps, p.y))
+                let west = icon_profile(icon, make_float2(p.x - eps, p.y))
+                let north = icon_profile(icon, make_float2(p.x, p.y + eps))
+                let south = icon_profile(icon, make_float2(p.x, p.y - eps))
+                let gradient = normalize3(make_float3(east - west, north - south, 0.000001))
+                let edge = clamp_unit(1.0 + d / bevel)
+                normal = add3(mul3(gradient, edge), mul3(eye, unit_sqrt(1.0 - edge * edge)))
+            }
+            color = add3(color, ui_icon_material_light(normal, eye, key, fill, albedo, roughness))
+            covered = covered + 1
+        }
+    }
+    shader_buffer_store_i32(1, y * icon_tile + x, pack_icon_pixel(color, covered))
+}

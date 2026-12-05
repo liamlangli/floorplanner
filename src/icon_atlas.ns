@@ -1,0 +1,43 @@
+use ui
+
+lit icon_tile = 128
+lit icon_columns = 8
+lit icon_atlas_width = icon_columns * icon_tile
+
+// The first row is the furniture, in plan item order.
+lit icon_cutaway = 8
+lit icon_reset = 9
+lit icon_export = 10
+lit icon_sun = 11
+lit icon_moon = 12
+lit icon_settings = 13
+lit icon_levels = 14
+lit icon_radio = 15
+lit icon_radio_chosen = 16
+lit icon_progress = 17
+lit icon_next = 18
+lit icon_check = 19
+lit icon_down = 20
+lit icon_house = 21
+lit icon_decorate = 22
+lit icon_computer = 23
+lit icon_total = 24
+lit icon_atlas_height = ((icon_total + icon_columns - 1) / icon_columns) * icon_tile
+
+let game_icon_atlas = 0
+
+fn draw_game_icon(r: ref ui_renderer, icon: i32, x: f64, y: f64, size: f64, tint: u32) {
+    if game_icon_atlas == 0 {
+        game_icon_atlas = ui_atlas_load(r, resource_path("res/game-icons.png", "game-icons.png"))
+        if game_icon_atlas == 0 { game_icon_atlas = -1 }
+    }
+    if game_icon_atlas <= 0 { return }
+    let u = (icon % icon_columns * icon_tile) as f64
+    let v = (icon / icon_columns * icon_tile) as f64
+    let tile = icon_tile as f64
+    ui_atlas_draw_region(r, game_icon_atlas, x, y, size, size, u, v, tile, tile, tint)
+}
+
+fn draw_centered_icon(r: ref ui_renderer, icon: i32, x: f64, y: f64, size: f64) {
+    draw_game_icon(r, icon, x - size * 0.5, y - size * 0.5, size, 0xffffffffu)
+}

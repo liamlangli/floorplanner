@@ -6,7 +6,7 @@ type = "app"
 icon = "res/app-icon.png"
 target = "exec"
 source = "src"
-assets = ["res/icon.png", "res/font/gensen.json", "res/font/gensen.webp", "res/font/allo", "res/resident-portraits", "res/brief-paper-grain.png"]
+assets = ["res/game-icons.png", "res/font/gensen.json", "res/font/gensen.webp", "res/font/allo", "res/resident-portraits", "res/brief-paper-grain.png"]
 
 [[targets]]
 name = "floor_plan"

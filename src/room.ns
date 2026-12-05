@@ -356,6 +356,23 @@ fn console() {
     shape(2.36, 1.062, -1.97, 0.13, 0.122, 0.13, -1.0, 0.0, ceramic, 0)
 }
 
+fn computer_desk() {
+    furniture_group(console_item)
+    let x = home_x[console_item]
+    let z = home_z[console_item]
+    box(x, 0.76, z, 1.38, 0.07, 0.72, 0.023, oak)
+    for i in 0 to 2 {
+        let side = x - 0.60 + i as f32 * 1.20
+        box(side, 0.36, z, 0.052, 0.72, 0.60, 0.016, black_metal)
+    }
+    box(x, 0.803, z + 0.18, 0.41, 0.019, 0.13, 0.012, frame_white)
+    box(x + 0.29, 0.807, z + 0.17, 0.071, 0.027, 0.093, 0.013, frame_white)
+    box(x, 0.808, z - 0.08, 0.27, 0.026, 0.21, 0.013, black_metal)
+    box(x, 0.96, z - 0.15, 0.063, 0.30, 0.057, 0.013, black_metal)
+    box(home_monitor_x, home_monitor_y, home_monitor_z - 0.032, home_monitor_width + 0.055, home_monitor_height + 0.055, 0.062, 0.020, black_metal)
+    box(home_monitor_x, home_monitor_y, home_monitor_z - 0.002, home_monitor_width, home_monitor_height, 0.006, 0.008, blue_paint)
+}
+
 fn plant() {
     furniture_group(plant_item)
     box(-2.32, 0.183, -1.65, 0.435, 0.36, 0.435, 0.12, terracotta)
@@ -378,7 +395,11 @@ fn build_room() {
     sofa()
     table()
     chair()
-    console()
+    if at_home { computer_desk() } else { console() }
     plant()
-    update_furniture_conflicts()
+    if at_home {
+        conflicts.mask = 0
+    } else {
+        update_furniture_conflicts()
+    }
 }

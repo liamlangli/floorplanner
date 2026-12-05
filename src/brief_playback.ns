@@ -65,8 +65,8 @@ fn brief_speaker(requests: [resident_request]) i32 {
 }
 
 fn brief_spoken_text(requests: [resident_request]) str {
-    if brief_line == 0 { return level_brief(level_index) }
-    return request_text(requests[brief_line - 1].rule)
+    if brief_line == 0 { return brief_opening_dialogue(level_index) }
+    return brief_request_dialogue(requests[brief_line - 1])
 }
 
 fn brief_reveal_seconds(message: str) f64 {
@@ -230,7 +230,14 @@ fn draw_brief_playback(r: ref ui_renderer, resting: brief_dialog_layout, mx: f64
     if seconds >= 0.0 {
         let visible = brief_visible_text(message, seconds)
         ui_push_clip(r, body.x, body.y, body.w, body.h)
-        ui_draw_text_wrapped(r, body.x, body.y, body.w, visible, size, brief_fade(brief_ink, opacity), interface_face())
+        let text_offset: f64 = 0.0
+        if brief_line > 0 {
+            let icons = request_icons(requests[brief_line - 1].rule)
+            let icon_size = 30.0
+            draw_request_icons(r, icons, body.x, body.y, icon_size, brief_fade(0xffffffffu, opacity))
+            text_offset = request_icon_width(icons, icon_size) + 8.0
+        }
+        ui_draw_text_wrapped(r, body.x + text_offset, body.y, body.w - text_offset, visible, size, brief_fade(brief_ink, opacity), interface_face())
         ui_pop_clip(r)
     }
 
@@ -240,16 +247,7 @@ fn draw_brief_playback(r: ref ui_renderer, resting: brief_dialog_layout, mx: f64
     let hop = between(((cycle - floor(cycle)) * 2.0) as f32, 0.0, 1.0) as f64
     let x = advance.x + advance.w * 0.5
     let y = advance.y + advance.h * 0.5 - 24.0 * hop * (1.0 - hop)
-    let color = brief_accent
-    if !touch_mode && brief_action_at(layout, true, mx, my) { color = brief_ink }
-    color = brief_fade(color, opacity)
-    let top = y - 2.5
-    let tip = y + 4.5
-    let radius = 2.5
-    let edges = [x - 7.0, top, x + 7.0, top, x, tip, x - 7.0, top]
-    ui_fill_triangle(r, x - 7.0, top, x + 7.0, top, x, tip, color, 0.0)
-    ui_stroke_polyline(r, edges, 4, 2.0 * radius, color, 0.75)
-    ui_fill_circle(r, x - 7.0, top, radius, color, 0.75)
-    ui_fill_circle(r, x + 7.0, top, radius, color, 0.75)
-    ui_fill_circle(r, x, tip, radius, color, 0.75)
+    let icon_size = 21.0
+    if !touch_mode && brief_action_at(layout, true, mx, my) { icon_size = 24.0 }
+    draw_game_icon(r, icon_down, x - icon_size * 0.5, y - icon_size * 0.5, icon_size, brief_fade(0xffffffffu, opacity))
 }

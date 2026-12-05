@@ -1,0 +1,70 @@
+fn brief_opening_dialogue(level: i32) str {
+    if level == 0 {
+        return translate("茶已经泡上啦. 就想有个地方, 能跟朋友坐下来慢慢聊", "The tea's on. I'd love a spot where a friend and I can sit and talk.")
+    }
+    if level == 1 {
+        return translate("我带了卷尺. 我想走得顺当点, 小君也想有个地方看书", "I've got my tape measure. I like a clear path, and June needs a reading spot.")
+    }
+    if level == 2 {
+        return translate("这里的阳光真好. 我在找晒太阳的位置, 诺尔晚上还有客人呢", "The light here is lovely. I'd like a sunny seat before Noor's guests arrive.")
+    }
+    if level == 3 {
+        return translate("三个人共用一间客厅呀. 我就惦记着这幅画挂哪儿合适", "Three of us share this room. I keep looking for the right spot for this print.")
+    }
+    if level == 4 {
+        return translate("房间小了一点, 倒挺亲切的. 我还是想留个喝茶的角落", "It's smaller, but it feels cozy. I'd still love a little spot for tea.")
+    }
+    if level == 5 {
+        return translate("这客厅真长. 朋友一来, 我还是想让大家围着茶几坐", "What a long room. When friends come over, I like us all around one table.")
+    }
+    if level == 6 {
+        return translate("我想在右边安静读会儿书. 客厅里, 米雅大概已经在泡茶了", "I'd read quietly on the right. Mia's probably making tea in the living room.")
+    }
+    return translate("右边这两间各有用处. 一间读书, 一间收纳, 客厅就能安心喝茶了", "One room for books, one for storage. That leaves the living room for tea.")
+}
+
+fn brief_request_dialogue(task: resident_request) str {
+    let rule = task.rule
+    if task.owner == resident_mia {
+        if rule == table_on_rug { return translate("茶几整个落在地毯上, 看着就像个能坐下来喝茶的地方", "The whole table on the rug would make a cozy little tea spot.") }
+        if rule == chair_by_table { return translate(`扶手椅离茶几不超过 {chair_table_max_distance} 米, 递茶就顺手了`, `Pouring tea is easier with the chair within {chair_table_max_distance} m of the table.`) }
+        if rule == tea_in_living_room { return translate("我想在左边客厅招呼朋友, 茶几和地毯都留那儿就好", "I'd love the rug and table in the left living room, where we can have tea.") }
+    }
+    if task.owner == resident_leo {
+        if rule == sofa_back { return translate("照我量的, 沙发离后墙 20 厘米以内就挺合适", "My tape says the sofa would sit nicely within 20 cm of the back wall.") }
+        if rule == clear_aisle { return translate("窗对面墙边的走道至少 85 厘米宽, 我走着就不用侧身了", "I'd want at least 85 cm of walkway along the wall opposite the window.") }
+    }
+    if task.owner == resident_june {
+        if rule == plant_by_chair { return translate("盆栽离扶手椅不超过 1.25 米, 读累了抬眼就能看看叶子", "I'd like the plant within 1.25 m of my chair for a little break from the page.") }
+        if rule == chair_faces_window { return translate("读到一半抬头就能望见窗外就好了. 我想让扶手椅面朝窗", "I'd like my chair to face the window so I can look up between pages.") }
+        if rule == chair_in_study { return translate("右边书房挺静的, 我想把扶手椅留在那儿看书", "The study on the right is quiet. That's where I'd read in my armchair.") }
+        if rule == plant_in_study { return translate("盆栽也在右边书房就好了, 翻书的时候有点绿意作伴", "I'd like the plant in the study on the right too, for a bit of green company.") }
+    }
+    if task.owner == resident_ari {
+        if rule == window_by_chair { return translate("扶手椅要是对着窗户正中, 我就能坐在光里啦", "If the chair lined up with the middle of the window, I'd get all that sun.") }
+        if rule == chair_faces_window { return translate("我想坐着晒晒脸, 扶手椅朝着窗户那边正好", "I'd love the armchair facing the window, with the sun on my face.") }
+        if rule == plant_by_chair { return translate("我想挨着这盆绿叶坐, 盆栽离扶手椅 1.25 米以内就好", "I'd love that splash of green within 1.25 m of the armchair.") }
+    }
+    if task.owner == resident_noor {
+        if rule == table_on_rug { return translate("我想让客人围着茶几坐, 整张茶几都在地毯上才像一桌嘛", "I'd love the whole table on the rug so it feels like one spot to gather.") }
+        if rule == table_by_sofa { return translate("茶几离沙发 0.95 到 1.55 米, 客人端杯子, 起身都方便", "I'd like 0.95 to 1.55 m between the sofa and table for guests with drinks.") }
+        if rule == art_over_sofa { return translate("那幅画要是正好在沙发上方, 朋友进门就有个亮眼的地方看", "I'd center the print above the sofa so guests see it right away.") }
+        if rule == separate_furniture { return translate("客人一多就容易挤. 家具各有位置, 互不重叠, 我招呼起来也从容", "I'd like the furniture to sit without overlap when guests come.") }
+    }
+    if task.owner == resident_mina {
+        if rule == sofa_back { return translate("我看沙发靠后一点好看, 离后墙不超过 20 厘米就刚好", "To my eye the sofa looks best within 20 cm of the back wall.") }
+        if rule == art_over_sofa { return translate("我总想再端详一眼. 画框正好对着沙发中间, 才看得顺眼", "I'd feel better with the frame centered right above the sofa.") }
+    }
+    if task.owner == resident_owen {
+        if rule == window_by_chair { return translate("扶手椅和窗户正中对齐, 书页上就能落一片亮光", "I'd get good light on the page with my chair centered on the window.") }
+        if rule == chair_faces_window { return translate("我喜欢迎着窗光看书, 扶手椅朝窗就很舒服", "I like reading by daylight with the armchair facing the window.") }
+        if rule == chair_in_reading_room { return translate("右前方那间阅读室挺合适, 我想在那儿的扶手椅上读完这章", "I'd finish this chapter in the armchair in the front-right reading room.") }
+    }
+    if task.owner == resident_pia {
+        if rule == clear_aisle { return translate("我记了一笔, 窗对面那面墙边的走道至少有 85 厘米, 我才能顺手搬东西", "My notes say 85 cm or more along the wall across from the window.") }
+        if rule == table_on_rug { return translate("我想让茶几整个待在地毯上, 走道和喝茶的地方就分得清了", "I'd like the whole table on the rug so the walkway has a clear edge.") }
+        if rule == separate_furniture { return translate("每件家具各占一格, 互不重叠. 这样我清点起来也省心", "I like each piece in its own spot, with no overlap. Much easier to keep track.") }
+        if rule == console_in_back_room { return translate("右后方那间小室正好让我收东西, 边柜放在那儿我就好找了", "I'd keep the console in the little back-right room, where I can find things.") }
+    }
+    return request_text(rule)
+}

@@ -1,15 +1,36 @@
 use std
 use simd
 
-fn verify_level_selection() {
-    let menu = level_menu_layout_for(402.0, 800.0)
-    let first = menu.cards[0]
-    let second = menu.cards[1]
-    let final = menu.cards[level_total - 1]
-    assert selectable_level_at(menu, first.x + 8.0, first.y + 8.0) == 0
-    assert selectable_level_at(menu, second.x + 8.0, second.y + 8.0) == no_level
-    assert selectable_level_at(menu, first.x - 1.0, first.y + 8.0) == no_level
-    assert final.y + final.h <= 800.0
+fn verify_commission_inbox() {
+    let orders = mail_orders(false)
+    assert orders.size == 1 && orders[0] == 0
+    assert available_order_count() == 1 && player_balance() == 0
+    let portrait = computer_layout_for(402.0, 800.0)
+    let landscape = computer_layout_for(838.0, 419.0)
+    assert portrait.screen.x > 0.0 && portrait.screen.x + portrait.screen.w < 402.0
+    assert landscape.screen.y > 0.0 && landscape.screen.y + landscape.screen.h < 419.0
+    let page_size = mail_page_size(portrait)
+    let last_row = mail_row(portrait, page_size - 1)
+    assert last_row.y + last_row.h < portrait.launch.y
+    capture_commission_plans()
+    let studio = commission_plans[0]
+    let expanded = commission_plans[7]
+    assert studio.walls.size == 0 && expanded.walls.size == 2
+    assert expanded.room.recess_a.corner != 0 && expanded.room.recess_b.corner != 0
+    set_up_home()
+    build_room()
+    assert !home_editing && !edit_allowed(sofa_item)
+    let controls = home_controls_for(402.0, 800.0)
+    assert controls.edit.x + controls.edit.w < controls.computer.x
+    assert over_home_controls(controls, controls.edit.x + 5.0, controls.edit.y + 5.0)
+    assert over_home_controls(controls, controls.computer.x + 5.0, controls.computer.y + 5.0)
+    home_editing = true
+    assert !edit_allowed(console_item) && edit_allowed(sofa_item)
+    set_up_home()
+    assert !home_editing && !edit_allowed(sofa_item)
+    assert conflicts.mask == 0
+    at_home = false
+    reset_puzzle(0)
 }
 
 fn verify_brief_playback() {
@@ -80,6 +101,28 @@ fn verify_brief_playback() {
     level_index = 0
 }
 
+fn verify_resident_dialogue() {
+    for language in 0 to 2 {
+        chinese_ui = language == 0
+        for level in 0 to level_total {
+            level_index = level
+            let requests = level_requests(level)
+            brief_line = 0
+            assert brief_spoken_text(requests) != ""
+            assert brief_spoken_text(requests) != level_brief(level)
+            for i in 0 to requests.size {
+                brief_line = i + 1
+                assert brief_speaker(requests) == requests[i].owner
+                assert brief_spoken_text(requests) != ""
+                assert brief_spoken_text(requests) != request_text(requests[i].rule)
+            }
+        }
+    }
+    brief_line = 0
+    level_index = 0
+    chinese_ui = true
+}
+
 fn verify_layouts_survive_switching() {
     reset_puzzle(0)
     place_furniture(table_item, 0.40, 0.15)
@@ -134,7 +177,7 @@ fn verify_expanded_puzzles() {
     for index in 4 to level_total {
         reset_puzzle(index)
         build_room()
-        assert furthest_level == index
+        assert order_available(index)
         assert !complete_levels[index]
         assert conflicts.mask == 0
         assert requests_met(index) < level_requests(index).size
@@ -212,21 +255,24 @@ fn verify_expanded_puzzles() {
         assert register_solution()
         assert complete_levels[index]
         let result = completion_layout_for(380.0, 800.0, 1.0)
-        assert (result.next.w > 0.0) == (index + 1 < level_total)
+        assert result.home.w > 0.0
         assert !register_solution()
         reset_puzzle(index)
         build_room()
         assert complete_levels[index] && requests_met(index) < level_requests(index).size
     }
-    assert furthest_level == level_total - 1
+    assert available_order_count() == 0
+    assert mail_orders(true).size == level_total
+    assert player_balance() == 4800
     reset_puzzle(0)
     assert partitions.size == 0 && accent_finish == plaster
     assert room_right - room_left == studio_width && room_front - room_back == studio_depth
 }
 
 fn main() {
-    verify_level_selection()
+    verify_commission_inbox()
     verify_brief_playback()
+    verify_resident_dialogue()
     verify_primitive_collisions()
     assert viewport_trace_extent(1) == 1
     assert viewport_trace_extent(1360) == 907
@@ -296,7 +342,7 @@ fn main() {
     let dialog = level_brief_layout(838.0, 419.0)
     assert dialog.panel.y > 0.0 && dialog.panel.y + dialog.panel.h < 419.0
     assert dialog.body.y + dialog.body.h < dialog.close.y
-    assert dialog.close.x > dialog.next.x + dialog.next.w
+    assert dialog.close.x > dialog.restart.x + dialog.restart.w
     assert dialog.close.y + dialog.close.h < dialog.panel.y + dialog.panel.h
     assert requests_met(0) == 0
     let origin = make_float2(30.0, 40.0)
@@ -334,33 +380,34 @@ fn main() {
     assert abs(primitive_outline_proximity(ray { make_float3(0.515, 0, 0), make_float3(0, 0, -1) }, outline_sphere, 0.5, 1000.0, 5.0).pixels - 3.0) < 0.35
     assert primitive_outline_proximity(ray { make_float3(2.0, 0, 0), make_float3(0, 0, -1) }, outline_sphere, 0.5, 1000.0, 5.0).pixels > 100.0
     assert !register_solution()
-    assert !complete_levels[0] && furthest_level == 0
+    assert !complete_levels[0] && !order_available(1)
     assert apply_drag(table_item, make_float3(-0.20, 0, 0.50))
     assert request_met(table_on_rug)
     assert !request_met(chair_by_table)
-    assert apply_drag(chair_item, make_float3(-1.50, 0, 0.64))
+    assert apply_drag(chair_item, make_float3(-1.75, 0, 0.64))
+    assert center_distance(table_item, chair_item) > 1.35
     assert requests_met(0) == 2
     place_furniture(sofa_item, item_x[table_item], item_z[table_item])
     build_room()
     assert (conflicts.mask & (face_bit(sofa_item) | face_bit(table_item))) == (face_bit(sofa_item) | face_bit(table_item))
     assert (conflicts.mask & face_bit(rug_item)) == 0
     assert !register_solution()
-    assert !complete_levels[0] && furthest_level == 0
+    assert !complete_levels[0] && !order_available(1)
     place_furniture(sofa_item, home_x[sofa_item], home_z[sofa_item])
     build_room()
     assert conflicts.mask == 0 && request_met(table_on_rug)
     assert register_solution()
-    assert complete_levels[0] && furthest_level == 1
+    assert complete_levels[0] && order_available(1) && order_available(2)
     place_furniture(sofa_item, item_x[table_item], item_z[table_item])
     build_room()
-    assert conflicts.mask != 0 && room_can_advance()
+    assert conflicts.mask != 0 && player_balance() == commission_fee(0)
     place_furniture(sofa_item, home_x[sofa_item], home_z[sofa_item])
     build_room()
     assert conflicts.mask == 0 && requests_met(0) == 2
     assert !register_solution()
     reset_puzzle(0)
     build_room()
-    assert requests_met(0) == 0 && furthest_level == 1
+    assert requests_met(0) == 0 && available_order_count() == 2
 
     reset_puzzle(1)
     build_room()
@@ -374,7 +421,7 @@ fn main() {
     assert conflicts.mask == 0
     assert requests_met(1) == level_requests(1).size
     register_solution()
-    assert complete_levels[1] && furthest_level == 2
+    assert complete_levels[1] && order_available(2) && !order_available(3)
 
     reset_puzzle(2)
     build_room()
@@ -387,7 +434,7 @@ fn main() {
     assert conflicts.mask == 0
     assert requests_met(2) == level_requests(2).size
     register_solution()
-    assert complete_levels[2] && furthest_level == 3
+    assert complete_levels[2] && order_available(3) && order_available(4)
 
     reset_puzzle(3)
     build_room()
@@ -404,7 +451,7 @@ fn main() {
     assert conflicts.mask == 0
     assert requests_met(3) == level_requests(3).size
     register_solution()
-    assert complete_levels[3] && furthest_level == 4
+    assert complete_levels[3] && order_available(4) && !order_available(5)
     assert !edit_allowed(front_wall) && !edit_allowed(ceiling_cut)
     assert edit_allowed(window_item) && edit_allowed(art_item)
     let chinese_requests = level_requests(level_index)
@@ -423,5 +470,5 @@ fn main() {
     chinese_ui = true
     verify_expanded_puzzles()
     verify_layouts_survive_switching()
-    print("All eight puzzles solved, including recessed corners, doorways and sequential unlocks.\n")
+    print("All eight puzzles solved, including recessed corners, doorways and commission batches.\n")
 }

@@ -4,17 +4,23 @@ use ui
 
 lit task_progress = 0
 lit task_overlap = -1
-lit task_next = -2
 lit task_chip_height = 30.0
 lit task_chip_gap = 5.0
+lit task_icon_gap = 3.0
 lit brief_ink = 0xff212c40u
 lit brief_accent = 0xff354766u
 lit brief_rule = 0x304f73a4u
 
+struct task_icons {
+    first: i32,
+    second: i32
+}
+
 struct task_chip {
     kind: i32,
     label: str,
-    rect: ui_rect
+    rect: ui_rect,
+    icons: task_icons
 }
 
 struct brief_dialog_layout {
@@ -22,7 +28,6 @@ struct brief_dialog_layout {
     body: ui_rect,
     previous: ui_rect,
     restart: ui_rect,
-    next: ui_rect,
     close: ui_rect,
     replay: ui_rect
 }
@@ -42,13 +47,45 @@ fn show_level_brief(play: bool) {
     scene_press_pending = false
 }
 
-fn room_can_advance() bool {
-    return level_index < furthest_level
+fn request_icons(rule: i32) task_icons {
+    if rule == table_on_rug || rule == tea_in_living_room { return task_icons { table_item, rug_item } }
+    if rule == chair_by_table { return task_icons { chair_item, table_item } }
+    if rule == sofa_back { return task_icons { sofa_item, 0 } }
+    if rule == clear_aisle { return task_icons { window_item, 0 } }
+    if rule == plant_by_chair { return task_icons { plant_item, chair_item } }
+    if rule == chair_faces_window { return task_icons { chair_item, window_item } }
+    if rule == window_by_chair { return task_icons { window_item, chair_item } }
+    if rule == table_by_sofa { return task_icons { table_item, sofa_item } }
+    if rule == art_over_sofa { return task_icons { art_item, sofa_item } }
+    if rule == chair_in_study || rule == chair_in_reading_room { return task_icons { chair_item, 0 } }
+    if rule == plant_in_study { return task_icons { plant_item, 0 } }
+    if rule == console_in_back_room { return task_icons { console_item, 0 } }
+    if rule == separate_furniture || rule == task_overlap {
+        let first = 0
+        for item in sofa_item to art_item {
+            if (conflicts.mask & face_bit(item)) == 0 { continue }
+            if first != 0 { return task_icons { first, item } }
+            first = item
+        }
+        return task_icons { sofa_item, chair_item }
+    }
+    return task_icons { 0, 0 }
+}
+
+fn request_icon_width(icons: task_icons, size: f64) f64 {
+    if icons.second != 0 { return size * 2.0 + task_icon_gap }
+    if icons.first != 0 { return size }
+    return 0.0
+}
+
+fn draw_request_icons(r: ref ui_renderer, icons: task_icons, x: f64, y: f64, size: f64, tint: u32) {
+    if icons.first != 0 { draw_game_icon(r, icons.first - window_item, x, y, size, tint) }
+    if icons.second != 0 { draw_game_icon(r, icons.second - window_item, x + size + task_icon_gap, y, size, tint) }
 }
 
 fn short_request(rule: i32) str {
     if rule == table_on_rug { return translate("茶几在毯上", "Table on rug") }
-    if rule == chair_by_table { return translate("椅到茶几 1.35 m 内", "Chair–table 1.35 m max") }
+    if rule == chair_by_table { return translate(`椅到茶几 {chair_table_max_distance} m 内`, `Chair–table {chair_table_max_distance} m max`) }
     if rule == sofa_back { return translate("沙发离后墙 20 cm 内", "Sofa–back wall 20 cm max") }
     if rule == clear_aisle { return translate("通道至少 85 cm", "Aisle 85 cm min") }
     if rule == plant_by_chair { return translate("盆栽离椅 1.25 m 内", "Plant–chair 1.25 m max") }
@@ -65,6 +102,7 @@ fn short_request(rule: i32) str {
 }
 
 fn task_strip(r: ref ui_renderer, layout: workspace_layout) [task_chip] {
+    if at_home { return [task_chip](0) }
     let requests = level_requests(level_index)
     let size = requests.size + 1
     let blocked = conflicts.mask != 0
@@ -72,24 +110,21 @@ fn task_strip(r: ref ui_renderer, layout: workspace_layout) [task_chip] {
     for i in 0 to requests.size {
         if requests[i].rule == separate_furniture { needs_warning = false }
     }
-    let next = room_can_advance()
-    if next { size = size + 1 }
     if needs_warning { size = size + 1 }
     let chips = [task_chip](size)
-    let left = layout.levels_button.x
-    let right = ui_canvas_width(r) as f64 - left
-    let x = left
-    let y = layout.levels_button.y + layout.levels_button.h + 7.0
+    let right = layout.toolbar.x + layout.toolbar.w
+    let top = layout.toolbar.y + layout.toolbar.h + 7.0
+    let available_height = layout.render_stats.y - 7.0 - top
+    let full_height = size as f64 * (task_chip_height + task_chip_gap) - task_chip_gap
+    let scale = between((available_height / full_height) as f32, 0.0, 1.0) as f64
+    let height = task_chip_height * scale
+    let step = (task_chip_height + task_chip_gap) * scale
     let done = requests_met(level_index)
     for i in 0 to size {
         let kind = task_progress
         let label = translate(`任务 {done}/{requests.size}`, `Tasks {done}/{requests.size}`)
         let request_index = i - 1
-        if next { request_index = request_index - 1 }
-        if next && i == 1 {
-            kind = task_next
-            label = translate("下一关", "Next room")
-        } else if request_index >= 0 && request_index < requests.size {
+        if request_index >= 0 && request_index < requests.size {
             kind = requests[request_index].rule
             label = short_request(kind)
         } else if request_index == requests.size {
@@ -99,13 +134,12 @@ fn task_strip(r: ref ui_renderer, layout: workspace_layout) [task_chip] {
             kind = task_overlap
             label = translate("家具重叠", "Overlap")
         }
-        let width = minimum((right - left) as f32, (ui_text_width(r, label, 13.0, interface_face()) + 31.0) as f32) as f64
-        if x > left && x + width > right {
-            x = left
-            y = y + task_chip_height + task_chip_gap
-        }
-        chips[i] = task_chip { kind, label, ui_rect { x, y, width, task_chip_height } }
-        x = x + width + task_chip_gap
+        let icons = request_icons(kind)
+        let padding: f64 = 31.0
+        if icons.first != 0 { padding = request_icon_width(icons, height - 4.0) + 33.0 }
+        let width = minimum((right - layout.wallet.x) as f32, (ui_text_width(r, label, 13.0, interface_face()) + padding) as f32) as f64
+        let y = top + i as f64 * step
+        chips[i] = task_chip { kind, label, ui_rect { right - width, y, width, height }, icons }
     }
     return chips
 }
@@ -117,19 +151,11 @@ fn task_chip_at(chips: [task_chip], x: f64, y: f64) i32 {
     return -1
 }
 
-fn draw_task_mark(r: ref ui_renderer, x: f64, y: f64, met: bool, color: u32) {
-    if met {
-        let check = [x - 4.6, y, x - 1.2, y + 3.3, x + 4.8, y - 3.8]
-        ui_stroke_polyline(r, check, 3, 1.8, color, 0.55)
-    } else {
-        ui_stroke_circle(r, x, y, 4.2, 1.5, color, 0.55)
-    }
-}
-
 fn draw_task_strip(r: ref ui_renderer, chips: [task_chip], mx: f64, my: f64) {
     for i in 0 to chips.size {
         let chip = chips[i]
         let rect = chip.rect
+        if rect.h <= 4.0 { continue }
         let kind = chip.kind
         let met = kind > 0 && request_met(kind)
         let fill = card_white
@@ -137,7 +163,7 @@ fn draw_task_strip(r: ref ui_renderer, chips: [task_chip], mx: f64, my: f64) {
         if kind == task_progress {
             fill = lavender
             color = lavender_ink
-        } else if kind == task_next || met {
+        } else if met {
             fill = mint
             color = mint_ink
         } else if kind == task_overlap {
@@ -146,26 +172,29 @@ fn draw_task_strip(r: ref ui_renderer, chips: [task_chip], mx: f64, my: f64) {
         }
         let edge = paper_edge
         if !touch_mode && in_rect(rect, mx, my) { edge = lavender_ink }
-        ui_fill_round_rect(r, rect.x, rect.y + 2.0, rect.w, rect.h, 15.0, soft_shadow, 2.0)
-        ui_fill_round_rect(r, rect.x, rect.y, rect.w, rect.h, 15.0, fill, 0.7)
-        ui_stroke_round_rect(r, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 14.5, 1.0, edge, 0.6)
+        let radius = rect.h * 0.5
+        ui_fill_round_rect(r, rect.x, rect.y + 2.0, rect.w, rect.h, radius, soft_shadow, 2.0)
+        ui_fill_round_rect(r, rect.x, rect.y, rect.w, rect.h, radius, fill, 0.7)
+        ui_stroke_round_rect(r, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, radius - 0.5, 1.0, edge, 0.6)
         let x = rect.x + 13.0
         let y = rect.y + rect.h * 0.5
+        let text_x = rect.x + 23.0
+        let text_right = rect.x + rect.w - 8.0
         if kind == task_progress {
-            ui_stroke_round_rect(r, x - 4.5, y - 5.5, 9.0, 11.0, 1.5, 1.4, color, 0.6)
-            ui_stroke_line(r, x - 2.0, y - 1.0, x + 2.0, y - 1.0, 1.2, color, 0.55)
-            ui_stroke_line(r, x - 2.0, y + 2.0, x + 2.0, y + 2.0, 1.2, color, 0.55)
-        } else if kind == task_overlap {
-            ui_stroke_line(r, x, y - 5.0, x, y + 0.5, 1.6, color, 0.55)
-            ui_fill_circle(r, x, y + 4.0, 1.0, color, 0.55)
-        } else if kind == task_next {
-            let arrow = [x - 1.5, y - 4.0, x + 2.5, y, x - 1.5, y + 4.0]
-            ui_stroke_polyline(r, arrow, 3, 1.6, color, 0.6)
+            draw_centered_icon(r, icon_progress, x, y, 16.0)
         } else {
-            draw_task_mark(r, x, y, met, color)
+            let icon_size = rect.h - 4.0
+            draw_request_icons(r, chip.icons, rect.x + 7.0, rect.y + 2.0, icon_size, 0xffffffffu)
+            text_x = rect.x + 13.0 + request_icon_width(chip.icons, icon_size)
+            if met {
+                draw_centered_icon(r, icon_check, rect.x + rect.w - 11.0, y, 14.0)
+                text_right = text_right - 12.0
+            }
         }
         let text_y = ui_text_v_center_y(r, rect.y, rect.h, 13.0, interface_face())
-        ui_draw_text(r, rect.x + 23.0, text_y, chip.label, 13.0, color, interface_face())
+        ui_push_clip(r, text_x, rect.y, text_right - text_x, rect.h)
+        ui_draw_text(r, text_x, text_y, chip.label, 13.0, color, interface_face())
+        ui_pop_clip(r)
     }
 }
 
@@ -180,7 +209,7 @@ fn level_brief_layout(width: f64, height: f64) brief_dialog_layout {
         let close = ui_rect { panel.x + w - inset - 28.0, panel.y + h - 53.0, 44.0, 44.0 }
         let unused = ui_rect { 0.0, 0.0, 0.0, 0.0 }
         let body = ui_rect { panel.x + inset, panel.y + 44.0, w - 2.0 * inset, h - 101.0 }
-        return brief_dialog_layout { panel, body, previous, unused, unused, close, unused }
+        return brief_dialog_layout { panel, body, previous, unused, close, unused }
     }
     let requests = level_requests(level_index)
     let preferred_h = 202.0 + requests.size as f64 * 34.0
@@ -190,13 +219,12 @@ fn level_brief_layout(width: f64, height: f64) brief_dialog_layout {
     let x = panel.x + 22.0
     let y = panel.y + h - 52.0
     let button_w = minimum(116.0, ((w - 62.0) / 4.0) as f32) as f64
-    let previous = ui_rect { x, y, button_w, 38.0 }
-    let restart = ui_rect { x + (button_w + 6.0), y, button_w, 38.0 }
-    let next = ui_rect { x + (button_w + 6.0) * 2.0, y, button_w, 38.0 }
+    let restart = ui_rect { x, y, button_w, 38.0 }
+    let previous = ui_rect { 0.0, 0.0, 0.0, 0.0 }
     let close_x = panel.x + w - 22.0 - button_w
     let close = ui_rect { close_x, y, button_w, 38.0 }
     let replay = ui_rect { close_x, panel.y + 33.0, button_w, 29.0 }
-    return brief_dialog_layout { panel, ui_rect { x, panel.y + 72.0, w - 44.0, h - 132.0 }, previous, restart, next, close, replay }
+    return brief_dialog_layout { panel, ui_rect { x, panel.y + 72.0, w - 44.0, h - 132.0 }, previous, restart, close, replay }
 }
 
 fn brief_action_at(layout: brief_dialog_layout, playing: bool, x: f64, y: f64) bool {
@@ -307,7 +335,7 @@ fn draw_level_brief(r: ref ui_renderer, layout: brief_dialog_layout, mx: f64, my
     let panel = layout.panel
     let body = layout.body
     draw_brief_paper(r, panel, 1.0, true)
-    let stage = translate(`第 {level_index + 1} 关`, `ROOM {level_index + 1}`)
+    let stage = translate("委托要求", "Client brief")
     ui_draw_text(r, body.x, panel.y + 13.0, stage, 13.0, brief_accent, interface_face())
     let progress = `{requests_met(level_index)}/{level_requests(level_index).size}`
     let progress_w = ui_text_width(r, progress, 13.0, UI_FONT_MONO)
@@ -335,9 +363,14 @@ fn draw_level_brief(r: ref ui_renderer, layout: brief_dialog_layout, mx: f64, my
         let met = request_met(task.rule)
         let color = brief_ink
         if met { color = mint_ink }
-        draw_task_mark(r, body.x + 6.0, y + 9.0, met, color)
-        let row_h = ui_draw_text_wrapped(r, body.x + 19.0, y, body.w - 28.0, request_text(task.rule), 14.0, color, interface_face())
-        y = y + row_h + 6.0
+        let icon_size = 32.0
+        let icons = request_icons(task.rule)
+        let text_offset = request_icon_width(icons, icon_size) + 9.0
+        draw_request_icons(r, icons, body.x, y, icon_size, 0xffffffffu)
+        let text_y = ui_text_v_center_y(r, y, icon_size, 14.0, interface_face())
+        let row_h = ui_draw_text_wrapped(r, body.x + text_offset, text_y, body.w - text_offset - 24.0, request_text(task.rule), 14.0, color, interface_face())
+        if met { draw_centered_icon(r, icon_check, body.x + body.w - 14.0, y + icon_size * 0.5, 16.0) }
+        y = y + maximum(icon_size as f32, (text_y - y + row_h) as f32) as f64 + 6.0
     }
     if conflicts.mask != 0 {
         let warning = translate("移开红色斜纹标记的重叠家具。", "Move the striped items apart.")
@@ -352,12 +385,6 @@ fn draw_level_brief(r: ref ui_renderer, layout: brief_dialog_layout, mx: f64, my
         ui_fill_round_rect(r, body.x + body.w - 3.0, thumb_y, 3.0, thumb_h, 1.5, brief_accent, 0.65)
     }
 
-    if level_index > 0 {
-        brief_button(r, layout.previous, translate("上一关", "Previous"), false, mx, my, 1.0)
-    }
-    brief_button(r, layout.restart, translate("重玩", "Restart"), false, mx, my, 1.0)
-    if room_can_advance() {
-        brief_button(r, layout.next, translate("下一关", "Next"), false, mx, my, 1.0)
-    }
+    brief_button(r, layout.restart, translate("重置布置", "Reset room"), false, mx, my, 1.0)
     brief_button(r, layout.close, translate("继续", "Continue"), true, mx, my, 1.0)
 }
