@@ -153,15 +153,18 @@ fn brief_resident_offset(right: bool, amount: f64) f64 {
     return -distance
 }
 
-fn draw_brief_resident(r: ref ui_renderer, panel: ui_rect, portrait_h: f64, speaker: i32, expression: i32, right: bool, amount: f64) {
-    if amount <= 0.0 || portrait_h <= 0.0 { return }
-    let atlas = portrait_atlas(r, speaker)
-    if atlas <= 0 { return }
+fn brief_resident_rect(panel: ui_rect, portrait_h: f64, right: bool, amount: f64) ui_rect {
     let w = portrait_h * 0.8
     let resting_x = panel.x + 12.0
     if right { resting_x = panel.x + panel.w - w - 12.0 }
     let x = resting_x + brief_resident_offset(right, amount)
-    let portrait_bottom = panel.y + brief_portrait_overlap
+    return ui_rect { x, panel.y + brief_portrait_overlap - portrait_h, w, portrait_h }
+}
+
+fn draw_brief_resident(r: ref ui_renderer, portrait: ui_rect, speaker: i32, expression: i32, right: bool, amount: f64) {
+    if amount <= 0.0 || portrait.h <= 0.0 { return }
+    let atlas = portrait_atlas(r, speaker)
+    if atlas <= 0 { return }
     let cell_w = ui_atlas_width(r, atlas) as f64 * 0.5
     let cell_h = ui_atlas_height(r, atlas) as f64 * 0.5
     let atlas_x = ((expression % 2) as f64) * cell_w + resident_atlas_padding
@@ -173,20 +176,23 @@ fn draw_brief_resident(r: ref ui_renderer, panel: ui_rect, portrait_h: f64, spea
         atlas_x += atlas_w
         atlas_w = -atlas_w
     }
-    ui_atlas_draw_region(r, atlas, x, portrait_bottom - portrait_h, w, portrait_h, atlas_x, atlas_y, atlas_w, atlas_h, brief_fade(0xffffffffu, amount))
+    ui_atlas_draw_region(r, atlas, portrait.x, portrait.y, portrait.w, portrait.h, atlas_x, atlas_y, atlas_w, atlas_h, brief_fade(0xffffffffu, amount))
 }
 
-fn draw_brief_resident_name(r: ref ui_renderer, layout: brief_dialog_layout, speaker: i32, right: bool, amount: f64) {
-    if amount <= 0.0 { return }
+fn draw_brief_resident_name(r: ref ui_renderer, portrait: ui_rect, panel_top: f64, speaker: i32, amount: f64) {
+    if amount <= 0.0 || portrait.h <= 0.0 { return }
     let name = resident_name(speaker)
     let name_w = ui_text_width(r, name, 16.0, interface_face())
-    let tag_w = name_w + 24.0
-    let tag_x = layout.body.x + brief_resident_offset(right, amount)
-    if right { tag_x += layout.body.w - tag_w }
-    let tag_y = layout.panel.y + 12.0
-    ui_fill_round_rect(r, tag_x, tag_y, tag_w, 26.0, 5.0, brief_fade(0x24435478u, amount), 0.65)
-    let name_y = ui_text_v_center_y(r, tag_y, 26.0, 16.0, interface_face())
-    ui_draw_text(r, tag_x + 12.0, name_y, name, 16.0, brief_fade(brief_ink, amount), interface_face())
+    let tag_w = maximum(80.0, (name_w + 24.0) as f32) as f64
+    let tag_h = 28.0
+    let center_x = portrait.x + portrait.w * 0.5
+    let tag_x = center_x - tag_w * 0.5
+    let tag_y = panel_top - tag_h * 0.5
+    ui_fill_round_rect(r, tag_x, tag_y, tag_w, tag_h, 5.0, brief_fade(0xff3d5177u, amount), 0.65)
+    let inset = 2.5
+    ui_stroke_round_rect(r, tag_x + inset, tag_y + inset, tag_w - 2.0 * inset, tag_h - 2.0 * inset, 5.0 - inset, 0.75, brief_fade(0xff5877a0u, amount), 0.65)
+    let name_y = ui_text_v_center_y(r, tag_y, tag_h, 16.0, interface_face())
+    ui_draw_text(r, center_x - name_w * 0.5, name_y, name, 16.0, brief_fade(0xffdff5ffu, amount), interface_face())
 }
 
 fn draw_brief_playback(r: ref ui_renderer, resting: brief_dialog_layout, mx: f64, my: f64, now: f64) {
@@ -208,15 +214,17 @@ fn draw_brief_playback(r: ref ui_renderer, resting: brief_dialog_layout, mx: f64
     let portrait_h = minimum(310.0, minimum((panel.w * 0.66) as f32, portrait_room as f32)) as f64
     let incoming = entry * exit
     let outgoing = brief_outgoing_amount * (1.0 - entry) * exit
+    let incoming_portrait = brief_resident_rect(panel, portrait_h, brief_speaker_on_right, incoming)
+    let outgoing_portrait = brief_resident_rect(panel, portrait_h, !brief_speaker_on_right, outgoing)
     if brief_outgoing_speaker >= 0 {
-        draw_brief_resident(r, panel, portrait_h, brief_outgoing_speaker, brief_outgoing_expression, !brief_speaker_on_right, outgoing)
+        draw_brief_resident(r, outgoing_portrait, brief_outgoing_speaker, brief_outgoing_expression, !brief_speaker_on_right, outgoing)
     }
-    draw_brief_resident(r, panel, portrait_h, speaker, expression, brief_speaker_on_right, incoming)
+    draw_brief_resident(r, incoming_portrait, speaker, expression, brief_speaker_on_right, incoming)
     draw_brief_paper(r, panel, opacity, false)
     if brief_outgoing_speaker >= 0 {
-        draw_brief_resident_name(r, layout, brief_outgoing_speaker, !brief_speaker_on_right, outgoing)
+        draw_brief_resident_name(r, outgoing_portrait, panel.y, brief_outgoing_speaker, outgoing)
     }
-    draw_brief_resident_name(r, layout, speaker, brief_speaker_on_right, incoming)
+    draw_brief_resident_name(r, incoming_portrait, panel.y, speaker, incoming)
 
     let size = between((body.w / 16.0) as f32, 16.0, 23.0) as f64
     if seconds >= 0.0 {
