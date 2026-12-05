@@ -3,10 +3,10 @@ name = "floor_plan"
 display_name = "Floor Plan"
 version = "0.1.0"
 type = "app"
-icon = "res/icon.png"
+icon = "res/app-icon.png"
 target = "exec"
 source = "src"
-assets = ["res/font/gensen.json", "res/font/gensen.webp", "res/font/allo"]
+assets = ["res/icon.png", "res/font/gensen.json", "res/font/gensen.webp", "res/font/allo", "res/resident-portraits", "res/brief-paper-grain.png"]
 
 [[targets]]
 name = "floor_plan"

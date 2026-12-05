@@ -108,6 +108,16 @@ fn sun_radiance(night: f32) float3 {
     return mul3(make_float3(4.7, 3.60, 2.43), 1.0 - night)
 }
 
+fn sun_direction(room: room_bounds) float3 {
+    // A low angle lets direct sunlight reach deeper through the movable window.
+    let wall = wall_for_room(room.window_face, room)
+    return normalize3(add3(mul3(wall.inward, -1.0), add3(make_float3(0.0, 0.42, 0.0), mul3(wall.tangent, -0.16))))
+}
+
+fn window_sky_radiance(sky: float3, night: f32) float3 {
+    return mul3(sky, blend(1.8, 1.0, night))
+}
+
 fn ceiling_emission(night: f32, room: room_bounds) float3 {
     let light = mul3(make_float3(48.0, 31.0, 16.0), night)
     if room.partition_count > 0 {
@@ -186,13 +196,13 @@ fn sample_window(o: float3, geom_normal: float3, view_dir: float3, m: material, 
     if intersect_trace_scene(r, distance_to_sky, 0, true, excluded).finish != 0 { return darkness }
     let weight = 1.0
     if mis { weight = power_heuristic(pdf, bsdf.pdf) }
-    return mul3(hadamard3(sky_dome_radiance(r, distance_to_sky, night), bsdf.value), clamp_unit(dot3(m.normal, d)) * weight / pdf)
+    let sky = window_sky_radiance(sky_dome_radiance(r, distance_to_sky, night), night)
+    return mul3(hadamard3(sky, bsdf.value), clamp_unit(dot3(m.normal, d)) * weight / pdf)
 }
 
-fn sample_sun(o: float3, geom_normal: float3, view_dir: float3, m: material, u: f32, v: f32, excluded: i32, night: f32) float3 {
+fn sample_sun(o: float3, geom_normal: float3, view_dir: float3, m: material, sun_axis: float3, u: f32, v: f32, excluded: i32, night: f32) float3 {
     let darkness = make_float3(0, 0, 0)
     if night >= 1.0 { return darkness }
-    let sun_axis = normalize3(make_float3(-0.84, 0.51, -0.24))
     let d = local_direction(sun_axis, 1.0 - u * 0.00027, v * 2.0 * pi)
     if dot3(geom_normal, d) <= 0.0 { return darkness }
     let bsdf = surface_brdf(m, view_dir, d)
@@ -219,6 +229,7 @@ fn trace_path(camera_ray: ray, pixel: u32, index: u32, hidden: i32, room: room_b
     let depth = 0.0
     let last_pdf = 0.0
     let night = shader_root_f32(35)
+    let sun_axis = sun_direction(room)
     let lamp_count = room.partition_count + 1
     let lamp_emission = ceiling_emission(night, room)
     let lamps_active = night > 0.0 || room.partition_count > 0
@@ -231,7 +242,10 @@ fn trace_path(camera_ray: ray, pixel: u32, index: u32, hidden: i32, room: room_b
             if bounce == 0 { return float4 { sky.x, sky.y, sky.z, 0.0 } }
             let pdf = window_pdf(r.origin, r.direction, room)
             let mis = 1.0
-            if pdf > 0.0 { mis = power_heuristic(last_pdf, pdf) }
+            if pdf > 0.0 {
+                sky = window_sky_radiance(sky, night)
+                mis = power_heuristic(last_pdf, pdf)
+            }
             color = add3(color, mul3(hadamard3(throughput, sky), mis))
             break
         }
@@ -263,7 +277,7 @@ fn trace_path(camera_ray: ray, pixel: u32, index: u32, hidden: i32, room: room_b
         let continues = bounce + 1 < vertices
         let sun_u = bounce_sample(pixel, index, bounce, 0u, 3763359354u)
         let sun_v = bounce_sample(pixel, index, bounce, 1u, 3297550983u)
-        let light = sample_sun(o, n, view_dir, m, sun_u, sun_v, excluded, night)
+        let light = sample_sun(o, n, view_dir, m, sun_axis, sun_u, sun_v, excluded, night)
         if inside_room(o, room) {
             let window_u = bounce_sample(pixel, index, bounce, 2u, 4020386219u)
             let window_v = bounce_sample(pixel, index, bounce, 3u, 2531763745u)

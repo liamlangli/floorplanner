@@ -55,6 +55,7 @@ let rendered_color = 0u
 let trace_color = 0u
 let upscaled_source = 0u
 let mobile_viewport = false
+let editor_renderer_ready = false
 
 struct trace_target {
     hdr: u32,
@@ -475,16 +476,8 @@ fn orbit_camera(layout: workspace_layout) camera {
     let preview = layout.preview
     let frame = make_camera(eye, yaw, pitch, zoom)
     eye = sub3(orbit_center, mul3(frame.forward, orbit_radius))
-    let clear_width = preview.w
-    let shift = 0.0
-    if layout.has_brief && layout.brief_docked_right {
-        clear_width = preview.w - layout.brief.w - 18.0
-        shift = -minimum(0.68, (layout.brief.w / preview.h * 0.84) as f32)
-    }
-    let spread = zoom * maximum(1.0, (1.01 * preview.h / clear_width) as f32)
-    let cam = make_camera(eye, yaw, pitch, spread)
-    cam.lens_shift = shift
-    return cam
+    let spread = zoom * maximum(1.0, (1.01 * preview.h / preview.w) as f32)
+    return make_camera(eye, yaw, pitch, spread)
 }
 
 fn update_camera(v: ref view, preview: ui_rect, cam: camera, pointer: float2, over: bool, begin_orbit: bool) bool {
@@ -510,7 +503,7 @@ fn update_camera(v: ref view, preview: ui_rect, cam: camera, pointer: float2, ov
             changed = dx != 0.0 || dy != 0.0
         } else {
             let before = pitch
-            yaw = fraction((yaw - dx * 0.007) / (2.0 * pi)) * (2.0 * pi)
+            yaw = fraction((yaw + dx * 0.007) / (2.0 * pi)) * (2.0 * pi)
             pitch = between(pitch - dy * 0.006, -1.553343, 1.553343)
             changed = dx != 0.0 || pitch != before
         }
@@ -545,7 +538,6 @@ fn update_settings(v: ref view, layout: workspace_layout, mx: f64, my: f64) bool
     if (picked_chinese || picked_english) && chinese_ui != picked_chinese {
         chinese_ui = picked_chinese
         save_language()
-        brief_scroll = 0.0
         view_set_title(v, translate("房间委托", "Room Briefs"))
     }
     settings_open = false
@@ -576,6 +568,86 @@ fn draw_display_triangle(shader_id: u32, root: [f32], width: i32, height: i32) {
     gpu_pass_end()
 }
 
+fn prepare_editor_level(target: i32, restart: bool) {
+    if restart {
+        reset_puzzle(target)
+    } else {
+        change_puzzle(target)
+    }
+    brief_open = false
+    completion_open = false
+    reset_camera()
+    cutaway = true
+    selected.item = 0
+    dragging_piece = false
+    scene_press_pending = false
+    scrolling_brief = false
+    camera_drag_button = 0
+}
+
+fn draw_front_screen(v: ref view, ui: ref ui_renderer, width: f64, height: f64, elapsed: f64, press: float2, release: float2, current: float2) {
+    let cursor = VIEW_CURSOR_ARROW
+    if current_screen == screen_splash {
+        if splash_start == 0.0 { splash_start = elapsed }
+        draw_splash(ui, width, height)
+        if editor_renderer_ready && (elapsed - splash_start >= splash_seconds || v.mouse_released) {
+            current_screen = screen_levels
+        }
+    } else {
+        let menu = level_menu_layout_for(width, height)
+        let hovered = selectable_level_at(menu, current.x as f64, current.y as f64)
+        if hovered != no_level { cursor = VIEW_CURSOR_POINTER }
+        if multi_touch_lock { pressed_level = no_level }
+        if v.mouse_pressed && !multi_touch_lock {
+            pressed_level = selectable_level_at(menu, press.x as f64, press.y as f64)
+        }
+        if v.mouse_released {
+            let target = selectable_level_at(menu, release.x as f64, release.y as f64)
+            if target != no_level && target == pressed_level && !multi_touch_lock {
+                let entering_room = !room_entered || target != level_index
+                if entering_room {
+                    prepare_editor_level(target, !room_entered)
+                    build_room()
+                    invalidate_rc_scene(true)
+                    reset_lighting()
+                    static_depth_dirty = true
+                    tracing_motion = false
+                    last_motion = 0.0
+                    night_intro_held = false
+                    export_result = 0
+                }
+                show_level_brief(entering_room)
+                room_entered = true
+                current_screen = screen_room
+                fps_window_start = 0.0
+                fps_frame_count = 0
+            }
+            pressed_level = no_level
+        }
+        if !v.mouse_down { pressed_level = no_level }
+        draw_level_menu(ui, menu, hovered)
+    }
+    view_set_cursor(v, cursor)
+    view_input_reset(v)
+    gpu_commit()
+}
+
+fn update_brief_scroll(v: ref view, body: ui_rect, click_x: f64, click_y: f64, mx: f64, my: f64) {
+    if multi_touch_lock || !v.mouse_down { scrolling_brief = false }
+    if multi_touch_lock { return }
+    let delta: f64 = 0.0
+    if in_rect(body, mx, my) { delta = v.scroll_y }
+    if v.mouse_pressed && v.mouse_down && in_rect(body, click_x, click_y) {
+        scrolling_brief = true
+        brief_touch_y = click_y
+    }
+    if scrolling_brief {
+        delta = delta + my - brief_touch_y
+        brief_touch_y = my
+    }
+    brief_scroll = between((brief_scroll - delta) as f32, 0.0, brief_scroll_limit as f32) as f64
+}
+
 fn draw_frame(v: ref view, ui: ref ui_renderer) {
     ui_resize(ui)
     let canvas_width = ui_canvas_width(ui)
@@ -583,21 +655,15 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     let w = v.framebuffer_width
     let h = v.framebuffer_height
     if canvas_width <= 0 || canvas_height <= 0 || w <= 0 || h <= 0 { return }
-    let elapsed = os_time()
-    if fps_window_start == 0.0 {
-        fps_window_start = elapsed
-    } else {
-        fps_frame_count = fps_frame_count + 1
-        let window_seconds = elapsed - fps_window_start
-        if window_seconds >= 0.5 {
-            frame_rate = (fps_frame_count as f64 / window_seconds + 0.5) as i32
-            fps_window_start = elapsed
-            fps_frame_count = 0
+    if !editor_renderer_ready && splash_start != 0.0 {
+        if !init_renderer(true) {
+            print("Could not initialize the GPU path tracer.\n")
+            view_close(v)
+            return
         }
+        editor_renderer_ready = true
     }
-    let surf = ui_surface_rect(ui)
-    let surface = ui_rect { surf.x, surf.y, surf.w, surf.h }
-    let layout = editor_layout(surface, canvas_width as f64, canvas_height as f64)
+    let elapsed = os_time()
     let dragged_last_frame = dragging_piece
     let max_touches = active_touches
     for i in 0 to view_input_count(v) {
@@ -633,33 +699,115 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     let release = current
     if v.mouse_pressed { press = left_event_position(v, ui, VIEW_INPUT_PHASE_BEGAN, current) }
     if v.mouse_released { release = left_event_position(v, ui, VIEW_INPUT_PHASE_ENDED, current) }
+    if current_screen != screen_room {
+        draw_front_screen(v, ui, canvas_width as f64, canvas_height as f64, elapsed, press, release, current)
+        return
+    }
+    if fps_window_start == 0.0 {
+        fps_window_start = elapsed
+    } else {
+        fps_frame_count = fps_frame_count + 1
+        let window_seconds = elapsed - fps_window_start
+        if window_seconds >= 0.5 {
+            frame_rate = (fps_frame_count as f64 / window_seconds + 0.5) as i32
+            fps_window_start = elapsed
+            fps_frame_count = 0
+        }
+    }
+    let surf = ui_surface_rect(ui)
+    let surface = ui_rect { surf.x, surf.y, surf.w, surf.h }
+    let layout = editor_layout(surface, canvas_width as f64, canvas_height as f64)
     let click_x = press.x as f64
     let click_y = press.y as f64
-    let menu_consumed_click = false
-    if !multi_touch_lock { menu_consumed_click = update_settings(v, layout, click_x, click_y) }
-    if menu_consumed_click { layout = editor_layout(surface, canvas_width as f64, canvas_height as f64) }
-    let clicked = v.mouse_pressed && !menu_consumed_click && !multi_touch_lock
-    let over_brief_button = in_rect(layout.brief_button, click_x, click_y)
-    let over_settings = in_rect(layout.settings_button, click_x, click_y)
-    let over_menu_option = settings_open && (in_rect(layout.chinese_option, mx, my) || in_rect(layout.english_option, mx, my) || (layout.save_option.h > 0.0 && in_rect(layout.save_option, mx, my)))
-    let changed = false
-    if view_take_key_press(v, key_brief) >= 0 || (clicked && over_brief_button) {
-        show_brief = !show_brief
-        layout = editor_layout(surface, canvas_width as f64, canvas_height as f64)
-        changed = true
+    let completion_was_open = completion_open
+    let result_next = false
+    let over_result_edit = false
+    let over_result_next = false
+    if completion_was_open {
+        let result = completion_layout_for(canvas_width as f64, canvas_height as f64, elapsed)
+        let clicked_result = v.mouse_pressed && !multi_touch_lock
+        over_result_edit = in_rect(result.edit, click_x, click_y)
+        over_result_next = in_rect(result.next, click_x, click_y)
+        let confirm = view_take_key_press(v, key_dialog_enter) >= 0
+        result_next = room_can_advance() && ((clicked_result && over_result_next) || confirm)
+        if result_next || (clicked_result && over_result_edit) || confirm || view_take_key_press(v, key_escape) >= 0 {
+            completion_open = false
+        }
     }
-    let over_cut = in_rect(layout.cut_button, click_x, click_y)
-    let over_reset = in_rect(layout.reset_button, click_x, click_y)
-    let over_save = in_rect(layout.save_button, click_x, click_y)
-    let over_lighting = in_rect(layout.lighting_button, click_x, click_y)
-    let over_rot_left = rotatable_selected() && in_rect(layout.rotate_left_button, click_x, click_y)
-    let over_rot_right = rotatable_selected() && in_rect(layout.rotate_right_button, click_x, click_y)
-    let over_previous = layout.has_brief && level_index > 0 && in_rect(layout.previous_button, click_x, click_y)
-    let over_restart = layout.has_brief && in_rect(layout.restart_button, click_x, click_y)
-    let over_next = layout.has_brief && level_index < furthest_level && conflicts.mask == 0 && in_rect(layout.next_button, click_x, click_y)
-    let over_scene = !multi_touch_lock && in_rect(layout.preview, mx, my) && !over_hud(layout, mx, my) && !menu_consumed_click && !settings_open
-    let press_on_scene = clicked && !settings_open && in_rect(layout.preview, click_x, click_y) && !over_hud(layout, click_x, click_y)
-    let release_on_scene = !multi_touch_lock && !settings_open && in_rect(layout.preview, release.x as f64, release.y as f64) && !over_hud(layout, release.x as f64, release.y as f64)
+    let chips = task_strip(ui, layout)
+    let brief_was_open = brief_open
+    let dialogue_was_playing = brief_playing
+    let dialog = level_brief_layout(canvas_width as f64, canvas_height as f64)
+    if brief_was_open && dialogue_was_playing {
+        dialog = brief_slide_card(dialog, brief_card_amount(elapsed))
+    }
+    let over_previous = brief_was_open && !dialogue_was_playing && level_index > 0 && in_rect(dialog.previous, click_x, click_y)
+    let over_restart = brief_was_open && !dialogue_was_playing && in_rect(dialog.restart, click_x, click_y)
+    let over_replay = brief_was_open && !dialogue_was_playing && in_rect(dialog.replay, click_x, click_y)
+    let over_dialog_action = brief_was_open && (!dialogue_was_playing || brief_exit_start < 0.0) && brief_action_at(dialog, dialogue_was_playing, click_x, click_y)
+    let clicked_dialog = brief_was_open && v.mouse_pressed && !multi_touch_lock
+    let brief_key = view_take_key_press(v, key_brief) >= 0
+    if brief_was_open {
+        let dismiss = brief_key || view_take_key_press(v, key_escape) >= 0
+        if dialogue_was_playing {
+            if dismiss {
+                close_brief_playback(elapsed)
+            }
+            let advance_key = view_take_key_press(v, key_dialog_enter) >= 0 || view_take_key_press(v, key_dialog_space) >= 0
+            update_brief_playback(elapsed, (clicked_dialog && over_dialog_action) || advance_key)
+        } else if dismiss {
+            brief_open = false
+            scrolling_brief = false
+        } else if clicked_dialog && over_replay {
+            scrolling_brief = false
+            start_brief_playback(elapsed)
+        } else if clicked_dialog && over_dialog_action {
+            brief_open = false
+            scrolling_brief = false
+        } else {
+            update_brief_scroll(v, dialog.body, click_x, click_y, mx, my)
+        }
+    }
+
+    let menu_consumed_click = false
+    if !brief_was_open && !completion_was_open && !multi_touch_lock { menu_consumed_click = update_settings(v, layout, click_x, click_y) }
+    if menu_consumed_click {
+        layout = editor_layout(surface, canvas_width as f64, canvas_height as f64)
+        chips = task_strip(ui, layout)
+    }
+    let clicked_room = !brief_was_open && !completion_was_open && v.mouse_pressed && !menu_consumed_click && !multi_touch_lock
+    let chip_index = task_chip_at(chips, click_x, click_y)
+    let next_chip = chip_index >= 0 && chips[chip_index].kind == task_next
+    let over_next = room_can_advance() && ((brief_was_open && !dialogue_was_playing && in_rect(dialog.next, click_x, click_y)) || (!brief_was_open && next_chip))
+    let over_levels = !brief_was_open && !completion_was_open && in_rect(layout.levels_button, click_x, click_y)
+    let navigation_ready = !dragging_piece && camera_drag_button == 0
+    if clicked_room && over_levels && navigation_ready {
+        current_screen = screen_levels
+        pressed_level = no_level
+        scene_press_pending = false
+        draw_level_menu(ui, level_menu_layout_for(canvas_width as f64, canvas_height as f64), no_level)
+        view_input_reset(v)
+        gpu_commit()
+        return
+    }
+    if navigation_ready && !brief_was_open && !completion_was_open && (brief_key || (clicked_room && chip_index >= 0 && !next_chip)) {
+        show_level_brief(false)
+    }
+    let room_gestures = !brief_was_open && !brief_open && !completion_was_open
+    let room_input = room_gestures && !multi_touch_lock
+    let clicked = clicked_room && room_input
+    let over_settings = room_input && in_rect(layout.settings_button, click_x, click_y)
+    let over_menu_option = room_input && settings_open && (in_rect(layout.chinese_option, mx, my) || in_rect(layout.english_option, mx, my) || (layout.save_option.h > 0.0 && in_rect(layout.save_option, mx, my)))
+    let changed = false
+    let over_cut = room_input && in_rect(layout.cut_button, click_x, click_y)
+    let over_reset = room_input && in_rect(layout.reset_button, click_x, click_y)
+    let over_save = room_input && in_rect(layout.save_button, click_x, click_y)
+    let over_lighting = room_input && in_rect(layout.lighting_button, click_x, click_y)
+    let over_rot_left = room_input && rotatable_selected() && in_rect(layout.rotate_left_button, click_x, click_y)
+    let over_rot_right = room_input && rotatable_selected() && in_rect(layout.rotate_right_button, click_x, click_y)
+    let over_scene = room_input && in_rect(layout.preview, mx, my) && !over_hud(layout, chips, mx, my) && !menu_consumed_click && !settings_open
+    let press_on_scene = clicked && !settings_open && in_rect(layout.preview, click_x, click_y) && !over_hud(layout, chips, click_x, click_y)
+    let release_on_scene = room_input && !settings_open && in_rect(layout.preview, release.x as f64, release.y as f64) && !over_hud(layout, chips, release.x as f64, release.y as f64)
     let night_changed = false
     let night_settled = false
     if night_transition_start != 0.0 {
@@ -681,28 +829,15 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
         night_settled = false
     }
     let night_animating = night_transition_start != 0.0
-    if !settings_open && layout.has_brief && in_rect(layout.brief, mx, my) && v.scroll_y != 0.0 {
-        brief_scroll = between((brief_scroll - v.scroll_y) as f32, 0.0, brief_scroll_limit as f32) as f64
-    }
-    if clicked && !settings_open && layout.has_brief && in_rect(layout.brief, click_x, click_y) && !over_previous && !over_restart && !over_next {
-        scrolling_brief = true
-        brief_touch_y = my
-    }
-    if scrolling_brief && v.mouse_down && !multi_touch_lock {
-        let dy = my - brief_touch_y
-        brief_scroll = between((brief_scroll - dy) as f32, 0.0, brief_scroll_limit as f32) as f64
-        brief_touch_y = my
-    }
-    if !v.mouse_down || multi_touch_lock { scrolling_brief = false }
-    let save = view_take_key_press(v, key_save) >= 0 || (clicked && over_save) || pending_save_from_menu
+    let save = room_input && (view_take_key_press(v, key_save) >= 0 || (clicked && over_save) || pending_save_from_menu)
     pending_save_from_menu = false
     let cam = orbit_camera(layout)
-    if has_pinch {
+    if room_gestures && has_pinch {
         let before = orbit_radius
         orbit_radius = between(orbit_radius / (gesture.zoom_factor as f32), 2.9, 22.0)
         if before != orbit_radius { changed = true }
     }
-    if has_pan {
+    if room_gestures && has_pan {
         orbit_center = add3(orbit_center, orbit_pan_offset(cam, orbit_radius, layout.preview.h as f32, gesture.pan_x as f32, gesture.pan_y as f32))
         changed = true
     }
@@ -710,40 +845,34 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     let pointer = current
     if v.mouse_released && camera_drag_button != 2 { pointer = release }
     let begin_orbit = false
-    if !multi_touch_lock && camera_drag_button == 0 && !dragging_piece {
+    if room_input && camera_drag_button == 0 && !dragging_piece {
         begin_orbit = update_scene_gesture(v, ui, layout.preview, cam, cutaway, press, pointer, press_on_scene, release_on_scene)
     }
     let camera_changed = false
-    if !multi_touch_lock { camera_changed = update_camera(v, layout.preview, cam, pointer, over_scene, begin_orbit) }
-    if camera_changed || has_pinch || has_pan {
+    if room_input { camera_changed = update_camera(v, layout.preview, cam, pointer, over_scene, begin_orbit) }
+    if room_gestures && (camera_changed || has_pinch || has_pan) {
         camera_changed = true
         changed = true
     }
     cam = orbit_camera(layout)
     let had_piece_drag = dragged_last_frame || dragging_piece
     let geometry_changed = false
-    if !multi_touch_lock { geometry_changed = update_piece_drag(v, layout.preview, cam, pointer, cutaway) }
+    if room_input { geometry_changed = update_piece_drag(v, layout.preview, cam, pointer, cutaway) }
     let turn = 0.0
-    if view_take_key_press(v, key_turn_left) >= 0 || (clicked && over_rot_left) { turn = -pi / 12.0 }
-    if view_take_key_press(v, key_turn_right) >= 0 || (clicked && over_rot_right) { turn = pi / 12.0 }
+    if room_input && (view_take_key_press(v, key_turn_left) >= 0 || (clicked && over_rot_left)) { turn = -pi / 12.0 }
+    if room_input && (view_take_key_press(v, key_turn_right) >= 0 || (clicked && over_rot_right)) { turn = pi / 12.0 }
     if turn != 0.0 && !dragging_piece && rotatable_selected() {
         if rotate_piece(selected.item, item_yaw[selected.item] + turn) { geometry_changed = true }
     }
 
     let level_reset = false
-    if clicked && (over_previous || over_restart || (over_next && !geometry_changed)) {
+    if result_next || (clicked_dialog && (over_previous || over_restart || over_next)) || (clicked && over_next && navigation_ready && !geometry_changed) {
         let target = level_index
         if over_previous { target = target - 1 }
-        if over_next { target = target + 1 }
-        reset_puzzle(target)
-        brief_scroll = 0.0
-        layout = editor_layout(surface, canvas_width as f64, canvas_height as f64)
-        reset_camera()
+        if over_next || result_next { target = target + 1 }
+        prepare_editor_level(target, over_restart)
+        if !over_restart { show_level_brief(true) }
         cam = orbit_camera(layout)
-        cutaway = true
-        selected.item = 0
-        dragging_piece = false
-        scene_press_pending = false
         geometry_changed = true
         level_reset = true
     }
@@ -754,19 +883,25 @@ fn draw_frame(v: ref view, ui: ref ui_renderer) {
     if geometry_changed { build_room() }
     let non_detached_geometry = geometry_changed && detached_item == 0 && !detached_changed
     let dropped_piece = had_piece_drag && !dragging_piece
-    if !dragging_piece && (geometry_changed || dropped_piece) { register_solution() }
-    if view_take_key_press(v, key_cutaway) >= 0 || (clicked && over_cut) {
+    if !level_reset && !dragging_piece && (geometry_changed || dropped_piece) && register_solution() {
+        completion_open = true
+        completion_start = elapsed
+        settings_open = false
+        scene_press_pending = false
+        camera_drag_button = 0
+    }
+    if room_input && (view_take_key_press(v, key_cutaway) >= 0 || (clicked && over_cut)) {
         cutaway = !cutaway
         changed = true
     }
-    if view_take_key_press(v, key_reset) >= 0 || (clicked && over_reset) {
+    if room_input && (view_take_key_press(v, key_reset) >= 0 || (clicked && over_reset)) {
         reset_camera()
         cam = orbit_camera(layout)
         cutaway = true
         changed = true
     }
     let cursor = VIEW_CURSOR_ARROW
-    if over_cut || over_reset || over_save || over_lighting || over_brief_button || over_settings || over_menu_option || over_rot_left || over_rot_right || over_previous || over_restart || over_next { cursor = VIEW_CURSOR_POINTER }
+    if over_levels || over_cut || over_reset || over_save || over_lighting || (room_input && chip_index >= 0) || over_settings || over_menu_option || over_rot_left || over_rot_right || over_previous || over_restart || (!completion_was_open && over_next) || over_dialog_action || over_replay || over_result_edit || over_result_next { cursor = VIEW_CURSOR_POINTER }
     if dragging_piece || camera_drag_button != 0 { cursor = VIEW_CURSOR_MOVE }
     view_set_cursor(v, cursor)
     view_input_reset(v)
@@ -1021,12 +1156,13 @@ fn main() i32 {
     let v = view_create(translate("房间委托", "Room Briefs"), 1360, 855)
     view_set_app_name(v, "Room Briefs")
     view_set_title(v, translate("房间委托", "Room Briefs"))
-    if !gpu_request_device(v) || !init_renderer(true) {
+    if !gpu_request_device(v) {
         print("Could not initialize the GPU path tracer.\n")
         view_close(v)
         return 1
     }
     let ui = ui_renderer_create(v)
+    splash_atlas = ui_atlas_load(ui, resource_path("res/icon.png", "icon.png"))
     let allo_json = resource_path("res/font/allo/RoomBriefsLatin.json", "allo/RoomBriefsLatin.json")
     let allo_image = resource_path("res/font/allo/RoomBriefsLatin.png", "allo/RoomBriefsLatin.png")
     if os_file_size(allo_image) < 0 || !ui_load_font(ui, allo_json, allo_image) {

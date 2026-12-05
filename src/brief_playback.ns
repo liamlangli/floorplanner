@@ -1,0 +1,247 @@
+use std
+use os
+use ui
+
+lit brief_entry_seconds = 0.42
+lit brief_exit_seconds = 0.34
+lit brief_characters_per_second = 34.0
+lit brief_read_seconds = 3.0
+lit resident_atlas_padding = 2.0
+lit brief_portrait_overlap = 24.0
+lit brief_resident_travel = 18.0
+lit key_dialog_enter = 257
+lit key_dialog_space = 32
+
+let brief_playing = false
+let brief_line = 0
+let brief_line_start: f64 = 0.0
+let brief_card_start: f64 = 0.0
+let brief_entry_start: f64 = 0.0
+let brief_exit_start: f64 = -1.0
+let brief_speaker_on_right = true
+let brief_outgoing_speaker = -1
+let brief_outgoing_expression = 0
+let brief_outgoing_amount: f64 = 0.0
+let resident_portraits = [i32](resident_pia + 1)
+let resident_portrait_names = ["mia", "leo", "june", "ari", "noor", "mina", "owen", "pia"]
+
+fn start_brief_playback(now: f64) {
+    brief_playing = true
+    brief_line = 0
+    brief_line_start = now + brief_entry_seconds
+    brief_card_start = now
+    brief_entry_start = now
+    brief_exit_start = -1.0
+    brief_speaker_on_right = level_index % 2 == 0
+    brief_outgoing_speaker = -1
+}
+
+fn close_brief_playback(now: f64) {
+    if brief_exit_start >= 0.0 { return }
+    brief_exit_start = now
+}
+
+fn brief_exit_amount(now: f64) f64 {
+    if brief_exit_start < 0.0 { return 1.0 }
+    return 1.0 - smooth_unit(((now - brief_exit_start) / brief_exit_seconds) as f32) as f64
+}
+
+fn brief_motion_time(now: f64) f64 {
+    if brief_exit_start >= 0.0 { return brief_exit_start }
+    return now
+}
+
+fn brief_entry_amount(now: f64, start: f64) f64 {
+    return smooth_unit(((brief_motion_time(now) - start) / brief_entry_seconds) as f32) as f64
+}
+
+fn brief_card_amount(now: f64) f64 {
+    return brief_entry_amount(now, brief_card_start) * brief_exit_amount(now)
+}
+
+fn brief_speaker(requests: [resident_request]) i32 {
+    if brief_line == 0 { return requests[0].owner }
+    return requests[brief_line - 1].owner
+}
+
+fn brief_spoken_text(requests: [resident_request]) str {
+    if brief_line == 0 { return level_brief(level_index) }
+    return request_text(requests[brief_line - 1].rule)
+}
+
+fn brief_reveal_seconds(message: str) f64 {
+    return utf8_len(message) as f64 / brief_characters_per_second
+}
+
+fn brief_visible_text(message: str, seconds: f64) str {
+    let remaining = (seconds * brief_characters_per_second) as i32
+    if remaining >= utf8_len(message) { return message }
+    let end = 0
+    let characters = 0
+    loop end < message.len {
+        if ((message[end] as i32) & 192) != 128 {
+            if characters >= remaining { break }
+            characters = characters + 1
+        }
+        end = end + 1
+    }
+    // Reveal complete English words so wrapping stays steady as text appears.
+    if !chinese_ui && end < message.len && message[end] != 32 {
+        loop end > 0 && message[end - 1] != 32 { end = end - 1 }
+    }
+    return substr(message, 0, end)
+}
+
+fn advance_brief_playback(requests: [resident_request], now: f64) {
+    let old_speaker = brief_speaker(requests)
+    let old_message = brief_spoken_text(requests)
+    let old_expression = brief_expression(requests, old_speaker, now - brief_line_start, brief_reveal_seconds(old_message))
+    brief_line = brief_line + 1
+    brief_line_start = now
+    if brief_speaker(requests) != old_speaker {
+        brief_outgoing_speaker = old_speaker
+        brief_outgoing_expression = old_expression
+        brief_outgoing_amount = brief_entry_amount(now, brief_entry_start)
+        brief_speaker_on_right = !brief_speaker_on_right
+        brief_entry_start = now
+    }
+}
+
+fn update_brief_playback(now: f64, advance: bool) {
+    if brief_exit_start >= 0.0 {
+        if now >= brief_exit_start + brief_exit_seconds {
+            brief_open = false
+            brief_playing = false
+        }
+        return
+    }
+    let requests = level_requests(level_index)
+    let reveal_seconds = brief_reveal_seconds(brief_spoken_text(requests))
+    let line_seconds = now - brief_line_start
+    if advance && line_seconds < reveal_seconds {
+        brief_line_start = now - reveal_seconds - 0.001
+    } else if advance && brief_line == requests.size {
+        close_brief_playback(now)
+    } else if brief_line < requests.size && (advance || line_seconds >= reveal_seconds + brief_read_seconds) {
+        advance_brief_playback(requests, now)
+    }
+}
+
+fn brief_expression(requests: [resident_request], speaker: i32, seconds: f64, reveal_seconds: f64) i32 {
+    if brief_line == 0 || seconds < 0.0 { return 0 }
+    let last_for_speaker = brief_line == requests.size
+    if !last_for_speaker { last_for_speaker = requests[brief_line].owner != speaker }
+    if last_for_speaker && seconds >= reveal_seconds + 1.0 { return 3 }
+    if brief_line > 1 && requests[brief_line - 2].owner == speaker { return 2 }
+    return 1
+}
+
+fn portrait_atlas(r: ref ui_renderer, speaker: i32) i32 {
+    if resident_portraits[speaker] == 0 {
+        let name = resident_portrait_names[speaker]
+        let file = `{name}.png`
+        let atlas = ui_atlas_load(r, resource_path(`res/resident-portraits/{file}`, `resident-portraits/{file}`))
+        if atlas == 0 { atlas = -1 }
+        resident_portraits[speaker] = atlas
+    }
+    return resident_portraits[speaker]
+}
+
+fn brief_resident_offset(right: bool, amount: f64) f64 {
+    let distance = brief_resident_travel * (1.0 - amount)
+    if right { return distance }
+    return -distance
+}
+
+fn draw_brief_resident(r: ref ui_renderer, panel: ui_rect, portrait_h: f64, speaker: i32, expression: i32, right: bool, amount: f64) {
+    if amount <= 0.0 || portrait_h <= 0.0 { return }
+    let atlas = portrait_atlas(r, speaker)
+    if atlas <= 0 { return }
+    let w = portrait_h * 0.8
+    let resting_x = panel.x + 12.0
+    if right { resting_x = panel.x + panel.w - w - 12.0 }
+    let x = resting_x + brief_resident_offset(right, amount)
+    let portrait_bottom = panel.y + brief_portrait_overlap
+    let cell_w = ui_atlas_width(r, atlas) as f64 * 0.5
+    let cell_h = ui_atlas_height(r, atlas) as f64 * 0.5
+    let atlas_x = ((expression % 2) as f64) * cell_w + resident_atlas_padding
+    let atlas_y = ((expression / 2) as f64) * cell_h + resident_atlas_padding
+    let atlas_w = cell_w - 2.0 * resident_atlas_padding
+    let atlas_h = cell_h - 2.0 * resident_atlas_padding
+    if right {
+        // Reverse the texture coordinates so the portrait faces into the dialogue.
+        atlas_x += atlas_w
+        atlas_w = -atlas_w
+    }
+    ui_atlas_draw_region(r, atlas, x, portrait_bottom - portrait_h, w, portrait_h, atlas_x, atlas_y, atlas_w, atlas_h, brief_fade(0xffffffffu, amount))
+}
+
+fn draw_brief_resident_name(r: ref ui_renderer, layout: brief_dialog_layout, speaker: i32, right: bool, amount: f64) {
+    if amount <= 0.0 { return }
+    let name = resident_name(speaker)
+    let name_w = ui_text_width(r, name, 16.0, interface_face())
+    let tag_w = name_w + 24.0
+    let tag_x = layout.body.x + brief_resident_offset(right, amount)
+    if right { tag_x += layout.body.w - tag_w }
+    let tag_y = layout.panel.y + 12.0
+    ui_fill_round_rect(r, tag_x, tag_y, tag_w, 26.0, 5.0, brief_fade(0x24435478u, amount), 0.65)
+    let name_y = ui_text_v_center_y(r, tag_y, 26.0, 16.0, interface_face())
+    ui_draw_text(r, tag_x + 12.0, name_y, name, 16.0, brief_fade(brief_ink, amount), interface_face())
+}
+
+fn draw_brief_playback(r: ref ui_renderer, resting: brief_dialog_layout, mx: f64, my: f64, now: f64) {
+    let requests = level_requests(level_index)
+    let speaker = brief_speaker(requests)
+    let message = brief_spoken_text(requests)
+    let reveal_seconds = brief_reveal_seconds(message)
+    let seconds = brief_motion_time(now) - brief_line_start
+    let expression = brief_expression(requests, speaker, seconds, reveal_seconds)
+
+    let entry = brief_entry_amount(now, brief_entry_start)
+    let exit = brief_exit_amount(now)
+    let opacity = brief_card_amount(now)
+    if opacity <= 0.0 { return }
+    let layout = brief_slide_card(resting, opacity)
+    let panel = layout.panel
+    let body = layout.body
+    let portrait_room = resting.panel.y + brief_portrait_overlap - 24.0
+    let portrait_h = minimum(310.0, minimum((panel.w * 0.66) as f32, portrait_room as f32)) as f64
+    let incoming = entry * exit
+    let outgoing = brief_outgoing_amount * (1.0 - entry) * exit
+    if brief_outgoing_speaker >= 0 {
+        draw_brief_resident(r, panel, portrait_h, brief_outgoing_speaker, brief_outgoing_expression, !brief_speaker_on_right, outgoing)
+    }
+    draw_brief_resident(r, panel, portrait_h, speaker, expression, brief_speaker_on_right, incoming)
+    draw_brief_paper(r, panel, opacity, false)
+    if brief_outgoing_speaker >= 0 {
+        draw_brief_resident_name(r, layout, brief_outgoing_speaker, !brief_speaker_on_right, outgoing)
+    }
+    draw_brief_resident_name(r, layout, speaker, brief_speaker_on_right, incoming)
+
+    let size = between((body.w / 16.0) as f32, 16.0, 23.0) as f64
+    if seconds >= 0.0 {
+        let visible = brief_visible_text(message, seconds)
+        ui_push_clip(r, body.x, body.y, body.w, body.h)
+        ui_draw_text_wrapped(r, body.x, body.y, body.w, visible, size, brief_fade(brief_ink, opacity), interface_face())
+        ui_pop_clip(r)
+    }
+
+    let advance = layout.close
+    // Rise and fall for the first half of each cycle, then rest on the paper.
+    let cycle = (brief_motion_time(now) - brief_card_start) / 1.1
+    let hop = between(((cycle - floor(cycle)) * 2.0) as f32, 0.0, 1.0) as f64
+    let x = advance.x + advance.w * 0.5
+    let y = advance.y + advance.h * 0.5 - 24.0 * hop * (1.0 - hop)
+    let color = brief_accent
+    if !touch_mode && brief_action_at(layout, true, mx, my) { color = brief_ink }
+    color = brief_fade(color, opacity)
+    let top = y - 2.5
+    let tip = y + 4.5
+    let radius = 2.5
+    let edges = [x - 7.0, top, x + 7.0, top, x, tip, x - 7.0, top]
+    ui_fill_triangle(r, x - 7.0, top, x + 7.0, top, x, tip, color, 0.0)
+    ui_stroke_polyline(r, edges, 4, 2.0 * radius, color, 0.75)
+    ui_fill_circle(r, x - 7.0, top, radius, color, 0.75)
+    ui_fill_circle(r, x + 7.0, top, radius, color, 0.75)
+    ui_fill_circle(r, x, tip, radius, color, 0.75)
+}

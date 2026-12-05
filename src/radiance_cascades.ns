@@ -342,19 +342,17 @@ fn rc_ign(x: f32, y: f32) f32 {
     return fraction(52.9829189 * fraction(0.06711056 * x + 0.00583715 * y))
 }
 
-fn rc_direct_sun_diffuse(o: float3, geom_n: float3, m: material, night: f32) float3 {
+fn rc_direct_sun_diffuse(o: float3, geom_n: float3, m: material, sun_axis: float3, night: f32) float3 {
     if night >= 1.0 { return make_float3(0, 0, 0) }
-    let sun_axis = normalize3(make_float3(-0.84, 0.51, -0.24))
     let nl = clamp_unit(dot3(m.normal, sun_axis))
     if dot3(geom_n, sun_axis) <= 0.0 || nl <= 0.0 { return make_float3(0, 0, 0) }
     if intersect_trace_scene(ray { o, sun_axis }, 1000.0, 0, true, shader_root_f32(34) as i32).finish != 0 { return make_float3(0, 0, 0) }
     return mul3(hadamard3(sun_radiance(night), m.albedo), (1.0 - m.metallic) * inv_pi * nl)
 }
 
-fn rc_direct_sun_pbr(o: float3, geom_n: float3, view_dir: float3, m: material, rot: f32, scene: rc_occluders) float3 {
+fn rc_direct_sun_pbr(o: float3, geom_n: float3, view_dir: float3, m: material, sun_axis: float3, rot: f32, scene: rc_occluders) float3 {
     let darkness = make_float3(0, 0, 0)
     if scene.night >= 1.0 { return darkness }
-    let sun_axis = normalize3(make_float3(-0.84, 0.51, -0.24))
     if dot3(geom_n, sun_axis) <= 0.0 { return darkness }
     let bsdf = surface_brdf(m, view_dir, sun_axis)
     if bsdf.pdf <= 0.0 { return darkness }
@@ -402,7 +400,7 @@ fn rc_trace_segment(origin: float3, dir: float3, t_start: f32, t_end: f32, t_exi
         let n = h.normal
         let m = material_at(h.finish, point, n)
         let o = add3(point, mul3(n, ray_offset))
-        let rad = rc_direct_sun_diffuse(o, n, m, night)
+        let rad = rc_direct_sun_diffuse(o, n, m, sun_direction(room), night)
         if night > 0.0 || room.partition_count > 0 {
             let emission = ceiling_emission(night, room)
             if h.finish == ceiling_diffuser {
@@ -427,6 +425,7 @@ fn rc_trace_segment(origin: float3, dir: float3, t_start: f32, t_end: f32, t_exi
     if is_top || effective_end >= t_outer + 0.04 {
         let r = ray { origin, dir }
         let sky = sky_dome_radiance(r, sky_dome_distance(r), night)
+        if window_pdf(origin, dir, room) > 0.0 { sky = window_sky_radiance(sky, night) }
         return float4 { sky.x, sky.y, sky.z, 0.0 }
     }
     return float4 { 0.0, 0.0, 0.0, 1.0 }
@@ -597,8 +596,8 @@ fn rc_sky_ray_contribution(o: float3, normal: float3, d: float3, scene: rc_occlu
     return float4 { rad.x * nl, rad.y * nl, rad.z * nl, nl }
 }
 
-fn rc_shade_exterior(o: float3, geom_n: float3, view_dir: float3, m: material, rot: f32, scene: rc_occluders) float3 {
-    let direct = rc_direct_sun_pbr(o, geom_n, view_dir, m, rot, scene)
+fn rc_shade_exterior(o: float3, geom_n: float3, view_dir: float3, m: material, sun_axis: float3, rot: f32, scene: rc_occluders) float3 {
+    let direct = rc_direct_sun_pbr(o, geom_n, view_dir, m, sun_axis, rot, scene)
     let accum = make_float3(0, 0, 0)
     let w_sum = 0.0
     for i in 0 to 6 {
@@ -691,11 +690,12 @@ fn cs_rc_shade() void {
 
 fn rc_surface_color(m: material, point: float3, n: float3, view_dir: float3, room: room_bounds, rot: f32, scene: rc_occluders) float3 {
     let o = add3(point, mul3(n, ray_offset))
+    let sun_axis = sun_direction(room)
     if !rc_is_interior_surface(point, n, o, room) {
-        return rc_shade_exterior(o, n, view_dir, m, rot, scene)
+        return rc_shade_exterior(o, n, view_dir, m, sun_axis, rot, scene)
     }
 
-    let direct = add3(rc_direct_sun_pbr(o, n, view_dir, m, rot, scene), rc_direct_ceiling(o, n, view_dir, m, rot, room, scene))
+    let direct = add3(rc_direct_sun_pbr(o, n, view_dir, m, sun_axis, rot, scene), rc_direct_ceiling(o, n, view_dir, m, rot, room, scene))
     let weights = rc_c0_weights_ex(point, o, n, room, true, scene)
     let irrad = rc_c0_irradiance(weights, m.normal)
     let refl = sub3(mul3(m.normal, 2.0 * dot3(m.normal, view_dir)), view_dir)

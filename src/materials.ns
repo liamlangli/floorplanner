@@ -21,6 +21,16 @@ fn noise2(x: f32, y: f32) f32 {
     return blend(blend(fraction(a * 43758.54), fraction(b * 43758.54), u), blend(fraction(c * 43758.54), fraction(d * 43758.54), u), v)
 }
 
+fn surface_noise(p: float3, n: float3, u_scale: f32, v_scale: f32) f32 {
+    // Project onto each coordinate plane and blend by the squared components of
+    // the unit normal. A flat face samples only its own two tangent axes.
+    let value = 0.0
+    if n.x != 0.0 { value = value + n.x * n.x * noise2(p.z * u_scale, p.y * v_scale) }
+    if n.y != 0.0 { value = value + n.y * n.y * noise2(p.x * u_scale, p.z * v_scale) }
+    if n.z != 0.0 { value = value + n.z * n.z * noise2(p.x * u_scale, p.y * v_scale) }
+    return value
+}
+
 fn wood_grain(x: f32, z: f32) f32 {
     let warp = noise2(x * 3.1, z * 0.92)
     let coarse = noise2(x * 31.0 + warp * 2.5, z * 1.8)
@@ -93,7 +103,7 @@ fn material_at_surface(finish: i32, p: float3, n: float3, rug_x: f32, rug_z: f32
         color = mul3(make_float3(0.225, 0.102, 0.040), 0.66 + grain * 0.7)
         roughness = 0.34 + grain * 0.22
     } else if finish == plaster {
-        color = mul3(make_float3(0.73, 0.686, 0.593), 0.94 + 0.10 * noise2(p.y * 11.0, (p.x + p.z) * 12.0))
+        color = mul3(make_float3(0.73, 0.686, 0.593), 0.94 + 0.10 * surface_noise(p, n, 11.0, 12.0))
     } else if finish >= sage_paint && finish <= botanical_wallpaper {
         color = painted_wall(finish, p, n)
         if finish == glazed_tiles && p.y <= 1.26 { roughness = 0.43 }
@@ -105,26 +115,25 @@ fn material_at_surface(finish: i32, p: float3, n: float3, rug_x: f32, rug_z: f32
     } else if finish == ceiling_diffuser {
         color = make_float3(0.82, 0.79, 0.72)
         roughness = 0.66
-    } else if finish == linen || finish == olive || finish == terracotta || finish == rug {
+    } else if finish == linen || finish == olive || finish == terracotta {
         color = make_float3(0.68, 0.55, 0.397)
         if finish == olive { color = make_float3(0.19, 0.243, 0.102) }
         if finish == terracotta { color = make_float3(0.51, 0.144, 0.076) }
-        if finish == rug { color = make_float3(0.615, 0.519, 0.379) }
+        let fibers = surface_noise(p, n, 157.0, 173.0)
+        color = mul3(color, 0.91 + 0.15 * fibers)
+        roughness = 0.82 + 0.12 * fibers
+    } else if finish == rug {
         let u = p.x + p.y * n.z
         let v = p.z + p.y * n.x
         let fibers = noise2(u * 157.0, v * 173.0)
         let woven = (cos((u * 470.0) as f64) as f32) * (cos((v * 510.0) as f64) as f32)
-        color = mul3(color, 0.91 + 0.15 * fibers + 0.025 * woven)
+        color = mul3(make_float3(0.615, 0.519, 0.379), 0.91 + 0.15 * fibers + 0.025 * woven)
         roughness = 0.82 + 0.12 * fibers
-        if finish == rug {
-            let rug_point = make_float3(p.x - rug_x, 0, p.z - rug_z)
-            let local = rotate_y(rug_point, rug_cos, -rug_sin)
-            let x = abs(local.x)
-            let z = abs(local.z)
-            let edge = minimum(1.525 - x, 1.20 - z)
-            if (edge > 0.05 && edge < 0.073) || (edge > 0.091 && edge < 0.106) {
-                color = mul3(color, 0.57)
-            }
+        let rug_point = make_float3(p.x - rug_x, 0, p.z - rug_z)
+        let local = rotate_y(rug_point, rug_cos, -rug_sin)
+        let edge = minimum(1.525 - abs(local.x), 1.20 - abs(local.z))
+        if (edge > 0.05 && edge < 0.073) || (edge > 0.091 && edge < 0.106) {
+            color = mul3(color, 0.57)
         }
     } else if finish == travertine {
         let cloud = noise2(p.x * 7.0, p.z * 9.0 + p.y * 17.0)

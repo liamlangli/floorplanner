@@ -36,6 +36,50 @@ let level_index = 0
 let furthest_level = 0
 let complete_levels = [bool](level_total)
 
+lit movable_furniture_count = art_item - sofa_item
+
+struct level_mounts {
+    window_wall: i32,
+    window_center: f32,
+    art_wall: i32,
+    art_center: f32,
+    art_y: f32
+}
+
+let saved_layouts = [bool](level_total)
+let saved_mounts = [level_mounts](level_total)
+let saved_furniture = [float3](level_total * movable_furniture_count)
+
+fn save_puzzle_layout() {
+    saved_layouts[level_index] = true
+    saved_mounts[level_index] = level_mounts { window_wall, window_center, art_wall, art_center, art_y }
+    let start = level_index * movable_furniture_count
+    for i in 0 to movable_furniture_count {
+        let item = sofa_item + i
+        saved_furniture[start + i] = make_float3(item_x[item], item_z[item], item_yaw[item])
+    }
+}
+
+fn change_puzzle(index: i32) {
+    save_puzzle_layout()
+    reset_puzzle(index)
+    if !saved_layouts[index] { return }
+    let mounts = saved_mounts[index]
+    window_wall = mounts.window_wall
+    window_center = mounts.window_center
+    art_wall = mounts.art_wall
+    art_center = mounts.art_center
+    art_y = mounts.art_y
+    let start = index * movable_furniture_count
+    for i in 0 to movable_furniture_count {
+        let item = sofa_item + i
+        let pose = saved_furniture[start + i]
+        item_x[item] = pose.x
+        item_z[item] = pose.y
+        item_yaw[item] = pose.z
+    }
+}
+
 fn level_title(index: i32) str {
     if index == 0 { return translate("两人茶会", "Tea for two") }
     if index == 1 { return translate("留一条路", "Room to roam") }
@@ -336,12 +380,12 @@ fn requests_met(index: i32) i32 {
     return total
 }
 
-fn register_solution() {
-    if complete_levels[level_index] || conflicts.mask != 0 { return }
-    if requests_met(level_index) == level_requests(level_index).size {
-        complete_levels[level_index] = true
-        if level_index == furthest_level && level_index + 1 < level_total {
-            furthest_level = level_index + 1
-        }
+fn register_solution() bool {
+    if complete_levels[level_index] || conflicts.mask != 0 { return false }
+    if requests_met(level_index) != level_requests(level_index).size { return false }
+    complete_levels[level_index] = true
+    if level_index == furthest_level && level_index + 1 < level_total {
+        furthest_level = level_index + 1
     }
+    return true
 }

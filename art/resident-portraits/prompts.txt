@@ -1,0 +1,41 @@
+《房间委托》住户半身立绘 · 三维潮玩版
+
+使用内置 ImageGen，开启透明背景。每位住户生成一张独立的四格表情图集。用户提供的哑光潮玩照片作为材质和美术风格参考。源图集保存在本目录，游戏使用 res/resident-portraits 下的 904 × 1128 透明图集。
+
+以下为共用提示词。每次在末尾接上对应的角色与表情描述。
+
+Use case: stylized-concept. Asset: one game-ready expression atlas for a Room Briefs resident. The supplied image is a MATERIAL AND ART DIRECTION reference only. Reimagine the original resident below as a premium collectible designer vinyl toy. Match the reference's sculptural rounded geometry, unusually large head, very compact torso, sculpted chunky eyelids/eyebrows/rounded nose, solid moulded hair masses, velvety matte soft-touch vinyl, warm peachy skin shading, softly muted clothing colors, subtle molded fabric seams and stitching, diffuse soft warm key and fill light, smooth natural ambient occlusion. Strongly three dimensional toy product render, hand-sculpted look, no drawn outlines, no glossy plastic sheen. Reuse none of the example's character identity, cap, moustache, flower, logos or lettering.
+
+LAYOUT: precisely FOUR isolated waist-up portraits in a 2×2 uniform grid of the SAME character, an expression-only sprite atlas. Portrait-oriented canvas 4:5 with four equally sized 4:5 tiles. Each sprite is the same scale and aligned in the same place relative to its cell, complete hair and both shoulders, waist neatly terminating at the bottom, centered in its cell, fills nearly all the cell with a small transparent gutter. The head fills around half the visible sprite height. Use a consistent mostly frontal 15 degree three-quarter view, same head angle, hair, body position, hands, outfit, props and lighting across all four. Only facial expressions vary. Use strictly transparent background and gutters. No dividers, labels, text, ground shadows, borders, watermark, bust pedestal, or scenery. Leave a clear empty cross gutter so no sprite touches another. Expression order is top-left, top-right, bottom-left, bottom-right and should read clearly in a 192px game portrait.
+
+===== mia.png =====
+Resident: Mia, young adult woman, soft round face and dark chestnut chin-length bob, apricot terracotta knit cardigan over oatmeal shirt, cradling a cream ceramic teacup in both hands.
+Expressions in order: gentle welcoming smile; listening with a small thoughtful frown; brows raised and mouth slightly open explaining; warm delighted smile.
+
+===== leo.png =====
+Resident: Leo, adult man, straight very short dark hair and broad squarish face, slate blue work shirt with rolled sleeves over a stone-grey tee, holding a small ochre tape measure while gesturing with the other hand near his waist.
+Expressions in order: attentive with one brow lightly raised; focused with a subtly knit brow; one eyebrow raised and mouth open explaining a measurement; satisfied closed-mouth smile.
+
+===== june.png =====
+Resident: June, androgynous young adult, ear-length black hair, long oval face, thin small round glasses, dusty lavender sweater over a cream collar, holding a half-open navy paperback.
+Expressions in order: gentle attentive look; quiet focus looking a bit downward; brows lifted with a faint smile; happy restrained smile.
+
+===== ari.png =====
+Resident: Ari, young adult with warm brown skin, dark short buoyant curls and subtle freckles, muted sage sweatshirt with cream undershirt, cradling a small terracotta planter with broad green leaves.
+Expressions in order: light easy smile; eyes bright and widened with mouth slightly open; thoughtful slightly lowered gaze; joyful eyes and broad smile.
+
+===== noor.png =====
+Resident: Noor, adult woman with rich warm deep-brown skin and black curls in a high bun, thick brows, small matte-gold hoop earrings, dark aubergine open-collar blouse over a dusty rose top, one small welcoming open palm near the torso.
+Expressions in order: warm welcoming smile; brow gently knitted while planning; one brow raised with an eager smile; warm open-mouth laugh.
+
+===== mina.png =====
+Resident: Mina, adult woman, black hair in a low ponytail with side-swept bangs, defined face and small curious head tilt, loose warm brick-red stand-collar top over ivory, holding a small walnut picture frame with abstract sage and beige shapes.
+Expressions in order: calm attentive expression; slight squint and pursed lips judging alignment; one brow raised and mouth slightly open explaining; relaxed satisfied smile.
+
+===== owen.png =====
+Resident: Owen, middle-aged man with dark gray side-parted short hair and gray temples, rounded square face and broad nose, muted navy cardigan over dark olive crewneck, carrying a closed brown book at the crook of his elbow.
+Expressions in order: patient calm slight smile; brows slightly raised with thoughtful gaze; slight frown with gaze lowered thinking; gentle unmistakable contented smile.
+
+===== pia.png =====
+Resident: Pia, adult woman with light-brown skin and short dark-chestnut curls, thin square dark glasses, muted teal utility vest over sand long sleeves, holding a little ochre hardcover notebook with one finger at the edge.
+Expressions in order: playful subtle smile; straight mouth and focused brow; raised eyebrows and knowing smile; relaxed clearly happy smile.

@@ -1,0 +1,363 @@
+use std
+use os
+use ui
+
+lit task_progress = 0
+lit task_overlap = -1
+lit task_next = -2
+lit task_chip_height = 30.0
+lit task_chip_gap = 5.0
+lit brief_ink = 0xff212c40u
+lit brief_accent = 0xff354766u
+lit brief_rule = 0x304f73a4u
+
+struct task_chip {
+    kind: i32,
+    label: str,
+    rect: ui_rect
+}
+
+struct brief_dialog_layout {
+    panel: ui_rect,
+    body: ui_rect,
+    previous: ui_rect,
+    restart: ui_rect,
+    next: ui_rect,
+    close: ui_rect,
+    replay: ui_rect
+}
+
+let brief_open = false
+let brief_scroll: f64 = 0.0
+let brief_scroll_limit: f64 = 0.0
+let brief_paper_grain_atlas = 0
+
+fn show_level_brief(play: bool) {
+    brief_open = true
+    brief_playing = play
+    if play { start_brief_playback(os_time()) }
+    brief_scroll = 0.0
+    brief_scroll_limit = 0.0
+    settings_open = false
+    scene_press_pending = false
+}
+
+fn room_can_advance() bool {
+    return level_index < furthest_level
+}
+
+fn short_request(rule: i32) str {
+    if rule == table_on_rug { return translate("茶几在毯上", "Table on rug") }
+    if rule == chair_by_table { return translate("椅到茶几 1.35 m 内", "Chair–table 1.35 m max") }
+    if rule == sofa_back { return translate("沙发离后墙 20 cm 内", "Sofa–back wall 20 cm max") }
+    if rule == clear_aisle { return translate("通道至少 85 cm", "Aisle 85 cm min") }
+    if rule == plant_by_chair { return translate("盆栽离椅 1.25 m 内", "Plant–chair 1.25 m max") }
+    if rule == chair_faces_window { return translate("椅朝窗", "Chair faces window") }
+    if rule == window_by_chair { return translate("窗椅对齐", "Align window & chair") }
+    if rule == table_by_sofa { return translate("茶几到沙发 0.95-1.55 m", "Table to sofa 0.95–1.55 m") }
+    if rule == separate_furniture { return translate("家具无重叠", "No overlaps") }
+    if rule == art_over_sofa { return translate("挂画在沙发上方", "Art over sofa") }
+    if rule == chair_in_study { return translate("椅到书房", "Chair in study") }
+    if rule == plant_in_study { return translate("盆栽到书房", "Plant in study") }
+    if rule == chair_in_reading_room { return translate("椅到阅读室", "Chair in reading room") }
+    if rule == console_in_back_room { return translate("边柜到后室", "Console in back room") }
+    return translate("地毯和茶几在客厅", "Rug & table in living room")
+}
+
+fn task_strip(r: ref ui_renderer, layout: workspace_layout) [task_chip] {
+    let requests = level_requests(level_index)
+    let size = requests.size + 1
+    let blocked = conflicts.mask != 0
+    let needs_warning = blocked
+    for i in 0 to requests.size {
+        if requests[i].rule == separate_furniture { needs_warning = false }
+    }
+    let next = room_can_advance()
+    if next { size = size + 1 }
+    if needs_warning { size = size + 1 }
+    let chips = [task_chip](size)
+    let left = layout.levels_button.x
+    let right = ui_canvas_width(r) as f64 - left
+    let x = left
+    let y = layout.levels_button.y + layout.levels_button.h + 7.0
+    let done = requests_met(level_index)
+    for i in 0 to size {
+        let kind = task_progress
+        let label = translate(`任务 {done}/{requests.size}`, `Tasks {done}/{requests.size}`)
+        let request_index = i - 1
+        if next { request_index = request_index - 1 }
+        if next && i == 1 {
+            kind = task_next
+            label = translate("下一关", "Next room")
+        } else if request_index >= 0 && request_index < requests.size {
+            kind = requests[request_index].rule
+            label = short_request(kind)
+        } else if request_index == requests.size {
+            kind = task_overlap
+        }
+        if kind == task_overlap || (kind == separate_furniture && blocked) {
+            kind = task_overlap
+            label = translate("家具重叠", "Overlap")
+        }
+        let width = minimum((right - left) as f32, (ui_text_width(r, label, 13.0, interface_face()) + 31.0) as f32) as f64
+        if x > left && x + width > right {
+            x = left
+            y = y + task_chip_height + task_chip_gap
+        }
+        chips[i] = task_chip { kind, label, ui_rect { x, y, width, task_chip_height } }
+        x = x + width + task_chip_gap
+    }
+    return chips
+}
+
+fn task_chip_at(chips: [task_chip], x: f64, y: f64) i32 {
+    for i in 0 to chips.size {
+        if in_rect(chips[i].rect, x, y) { return i }
+    }
+    return -1
+}
+
+fn draw_task_mark(r: ref ui_renderer, x: f64, y: f64, met: bool, color: u32) {
+    if met {
+        let check = [x - 4.6, y, x - 1.2, y + 3.3, x + 4.8, y - 3.8]
+        ui_stroke_polyline(r, check, 3, 1.8, color, 0.55)
+    } else {
+        ui_stroke_circle(r, x, y, 4.2, 1.5, color, 0.55)
+    }
+}
+
+fn draw_task_strip(r: ref ui_renderer, chips: [task_chip], mx: f64, my: f64) {
+    for i in 0 to chips.size {
+        let chip = chips[i]
+        let rect = chip.rect
+        let kind = chip.kind
+        let met = kind > 0 && request_met(kind)
+        let fill = card_white
+        let color = ink
+        if kind == task_progress {
+            fill = lavender
+            color = lavender_ink
+        } else if kind == task_next || met {
+            fill = mint
+            color = mint_ink
+        } else if kind == task_overlap {
+            fill = 0xffe8e9ffu
+            color = conflict_ink
+        }
+        let edge = paper_edge
+        if !touch_mode && in_rect(rect, mx, my) { edge = lavender_ink }
+        ui_fill_round_rect(r, rect.x, rect.y + 2.0, rect.w, rect.h, 15.0, soft_shadow, 2.0)
+        ui_fill_round_rect(r, rect.x, rect.y, rect.w, rect.h, 15.0, fill, 0.7)
+        ui_stroke_round_rect(r, rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 14.5, 1.0, edge, 0.6)
+        let x = rect.x + 13.0
+        let y = rect.y + rect.h * 0.5
+        if kind == task_progress {
+            ui_stroke_round_rect(r, x - 4.5, y - 5.5, 9.0, 11.0, 1.5, 1.4, color, 0.6)
+            ui_stroke_line(r, x - 2.0, y - 1.0, x + 2.0, y - 1.0, 1.2, color, 0.55)
+            ui_stroke_line(r, x - 2.0, y + 2.0, x + 2.0, y + 2.0, 1.2, color, 0.55)
+        } else if kind == task_overlap {
+            ui_stroke_line(r, x, y - 5.0, x, y + 0.5, 1.6, color, 0.55)
+            ui_fill_circle(r, x, y + 4.0, 1.0, color, 0.55)
+        } else if kind == task_next {
+            let arrow = [x - 1.5, y - 4.0, x + 2.5, y, x - 1.5, y + 4.0]
+            ui_stroke_polyline(r, arrow, 3, 1.6, color, 0.6)
+        } else {
+            draw_task_mark(r, x, y, met, color)
+        }
+        let text_y = ui_text_v_center_y(r, rect.y, rect.h, 13.0, interface_face())
+        ui_draw_text(r, rect.x + 23.0, text_y, chip.label, 13.0, color, interface_face())
+    }
+}
+
+fn level_brief_layout(width: f64, height: f64) brief_dialog_layout {
+    if brief_playing {
+        let w = minimum((width - 28.0) as f32, 860.0) as f64
+        let h = 166.0
+        if w < 495.0 { h = 188.0 }
+        let panel = ui_rect { (width - w) * 0.5, height - h - 14.0, w, h }
+        let inset = 29.0
+        let previous = ui_rect { panel.x + (w - 116.0) * 0.5, panel.y - 55.0, 116.0, 44.0 }
+        let close = ui_rect { panel.x + w - inset - 28.0, panel.y + h - 53.0, 44.0, 44.0 }
+        let unused = ui_rect { 0.0, 0.0, 0.0, 0.0 }
+        let body = ui_rect { panel.x + inset, panel.y + 44.0, w - 2.0 * inset, h - 101.0 }
+        return brief_dialog_layout { panel, body, previous, unused, unused, close, unused }
+    }
+    let requests = level_requests(level_index)
+    let preferred_h = 202.0 + requests.size as f64 * 34.0
+    let w = minimum((width - 28.0) as f32, 580.0) as f64
+    let h = minimum((height - 32.0) as f32, preferred_h as f32) as f64
+    let panel = ui_rect { (width - w) * 0.5, height - h - 14.0, w, h }
+    let x = panel.x + 22.0
+    let y = panel.y + h - 52.0
+    let button_w = minimum(116.0, ((w - 62.0) / 4.0) as f32) as f64
+    let previous = ui_rect { x, y, button_w, 38.0 }
+    let restart = ui_rect { x + (button_w + 6.0), y, button_w, 38.0 }
+    let next = ui_rect { x + (button_w + 6.0) * 2.0, y, button_w, 38.0 }
+    let close_x = panel.x + w - 22.0 - button_w
+    let close = ui_rect { close_x, y, button_w, 38.0 }
+    let replay = ui_rect { close_x, panel.y + 33.0, button_w, 29.0 }
+    return brief_dialog_layout { panel, ui_rect { x, panel.y + 72.0, w - 44.0, h - 132.0 }, previous, restart, next, close, replay }
+}
+
+fn brief_action_at(layout: brief_dialog_layout, playing: bool, x: f64, y: f64) bool {
+    if playing { return in_rect(layout.panel, x, y) }
+    return in_rect(layout.close, x, y)
+}
+
+fn brief_slide_card(layout: brief_dialog_layout, amount: f64) brief_dialog_layout {
+    let moving = layout
+    let dy = 12.0 * (1.0 - amount)
+    moving.panel.y = moving.panel.y + dy
+    moving.body.y = moving.body.y + dy
+    moving.close.y = moving.close.y + dy
+    return moving
+}
+
+fn brief_fade(color: u32, opacity: f64) u32 {
+    let alpha = (((color >> 24u) as f64) * opacity + 0.5) as u32
+    return (color & 0x00ffffffu) | (alpha << 24u)
+}
+
+fn paper_edge_y(segment: i32, end: i32, length: f64, top: bool) f64 {
+    if segment == 0 || segment == end {
+        if top { return 10.0 }
+        return length - 12.0
+    }
+    if top { return 1.0 + ((segment * 53 + segment * segment * 17) % 19) as f64 * 0.21 }
+    return length - 3.0 - ((segment * 31 + segment * segment * 19) % 23) as f64 * 0.26
+}
+
+fn draw_brief_paper_grain(r: ref ui_renderer, panel: ui_rect, opacity: f64) {
+    if brief_paper_grain_atlas == 0 {
+        brief_paper_grain_atlas = ui_atlas_load(r, resource_path("res/brief-paper-grain.png", "brief-paper-grain.png"))
+        if brief_paper_grain_atlas == 0 { brief_paper_grain_atlas = -1 }
+    }
+    let atlas = brief_paper_grain_atlas
+    if atlas < 0 { return }
+    let width = ui_atlas_width(r, atlas) as f64
+    let height = ui_atlas_height(r, atlas) as f64
+    ui_atlas_draw_region(r, atlas, panel.x + 7.0, panel.y + 9.0, panel.w - 14.0, panel.h - 20.0, 0.0, 0.0, width, height, brief_fade(0xffffffffu, opacity))
+}
+
+fn draw_brief_paper(r: ref ui_renderer, panel: ui_rect, opacity: f64, notebook: bool) {
+    ui_fill_round_rect(r, panel.x + 5.0, panel.y + 6.0, panel.w - 10.0, panel.h - 3.0, 10.0, brief_fade(0x68192133u, opacity), 7.0)
+    let segments = (panel.w / 8.0) as i32
+    let x = panel.x + 2.0
+    let top = panel.y + paper_edge_y(0, segments, panel.h, true)
+    let bottom = panel.y + paper_edge_y(0, segments, panel.h, false)
+    let fiber = brief_fade(0xff627887u, opacity)
+    let paper_top = brief_fade(0xffb3c6d0u, opacity)
+    let paper_bottom = brief_fade(0xff9cb1beu, opacity)
+    for i in 1 to segments + 1 {
+        let next_x = panel.x + (panel.w - 4.0) * i as f64 / segments as f64 + 2.0
+        let next_top = panel.y + paper_edge_y(i, segments, panel.h, true)
+        let next_bottom = panel.y + paper_edge_y(i, segments, panel.h, false)
+        ui_fill_triangle(r, x, bottom - 1.0, next_x, next_bottom - 1.0, next_x, next_bottom + 3.5, fiber, 0.0)
+        ui_fill_triangle(r, x, bottom - 1.0, next_x, next_bottom + 3.5, x, bottom + 3.5, fiber, 0.0)
+        ui_fill_triangle_colors(r, x, top, paper_top, next_x, next_top, paper_top, next_x, next_bottom, paper_bottom)
+        ui_fill_triangle_colors(r, x, top, paper_top, next_x, next_bottom, paper_bottom, x, bottom, paper_bottom)
+        x = next_x
+        top = next_top
+        bottom = next_bottom
+    }
+
+    draw_brief_paper_grain(r, panel, opacity)
+    if !notebook { return }
+    // Paper margin, punched binding holes, and a crease at the outer corner.
+    let margin_x = panel.x + 21.0
+    ui_stroke_line(r, margin_x, panel.y + 9.0, margin_x, panel.y + panel.h - 9.0, 1.0, brief_fade(0x384d64b0u, opacity), 0.55)
+    let y = panel.y + 20.0
+    loop y < panel.y + panel.h - 12.0 {
+        ui_fill_circle(r, panel.x + 10.0, y, 2.7, brief_fade(0xff7ea2c2u, opacity), 0.55)
+        ui_fill_circle(r, panel.x + 10.0, y - 0.7, 1.85, brief_fade(0xff5f7fa2u, opacity), 0.55)
+        y = y + 21.0
+    }
+    let right = panel.x + panel.w
+    ui_fill_triangle_colors(r, right - 33.0, panel.y + 6.0, 0x005174a2u, right - 5.0, panel.y + 14.0, brief_fade(0x405174a2u, opacity), right - 7.0, panel.y + 38.0, 0x005174a2u)
+}
+
+fn brief_button(r: ref ui_renderer, rect: ui_rect, label: str, primary: bool, mx: f64, my: f64, opacity: f64) {
+    let hovered = !touch_mode && in_rect(rect, mx, my)
+    let text_color = brief_accent
+    let fill = 0x32587faeu
+    if primary {
+        text_color = 0xffdff5ffu
+        fill = brief_accent
+        if hovered { fill = 0xff445e8cu }
+    } else if hovered {
+        fill = 0x55587faeu
+    }
+    let y = rect.y + 5.0
+    let h = rect.h - 10.0
+    ui_fill_round_rect(r, rect.x, y, rect.w, h, 5.0, brief_fade(fill, opacity), 0.7)
+    let size = minimum(15.0, (15.0 * (rect.w - 10.0) / ui_text_width(r, label, 15.0, interface_face())) as f32) as f64
+    let w = ui_text_width(r, label, size, interface_face())
+    let text_y = ui_text_v_center_y(r, y, h, size, interface_face())
+    ui_draw_text(r, rect.x + (rect.w - w) * 0.5, text_y, label, size, brief_fade(text_color, opacity), interface_face())
+}
+
+fn draw_level_brief(r: ref ui_renderer, layout: brief_dialog_layout, mx: f64, my: f64) {
+    if brief_playing {
+        let now = os_time()
+        ui_fill_surface(r, brief_fade(0x481d202au, brief_card_amount(now)))
+        draw_brief_playback(r, layout, mx, my, now)
+        return
+    }
+    ui_fill_surface(r, 0x481d202au)
+    let panel = layout.panel
+    let body = layout.body
+    draw_brief_paper(r, panel, 1.0, true)
+    let stage = translate(`第 {level_index + 1} 关`, `ROOM {level_index + 1}`)
+    ui_draw_text(r, body.x, panel.y + 13.0, stage, 13.0, brief_accent, interface_face())
+    let progress = `{requests_met(level_index)}/{level_requests(level_index).size}`
+    let progress_w = ui_text_width(r, progress, 13.0, UI_FONT_MONO)
+    ui_draw_text(r, body.x + body.w - progress_w, panel.y + 13.0, progress, 13.0, mint_ink, UI_FONT_MONO)
+    let title = level_title(level_index)
+    let title_w = layout.replay.x - body.x - 8.0
+    let title_size = minimum(27.0, (25.0 * title_w / ui_text_width(r, title, 25.0, interface_face())) as f32) as f64
+    ui_draw_text(r, body.x, panel.y + 33.0, title, title_size, brief_ink, interface_face())
+    ui_stroke_line(r, body.x, body.y - 5.0, body.x + body.w, body.y - 5.0, 1.0, brief_rule, 0.55)
+    brief_button(r, layout.replay, translate("重播", "Replay"), false, mx, my, 1.0)
+
+    let y = body.y - brief_scroll
+    ui_push_clip(r, body.x, body.y, body.w, body.h)
+    let story_h = ui_draw_text_wrapped(r, body.x, y, body.w - 8.0, level_brief(level_index), 16.0, brief_ink, interface_face())
+    y = y + story_h + 13.0
+    let requests = level_requests(level_index)
+    let last_owner = -1
+    for i in 0 to requests.size {
+        let task = requests[i]
+        if task.owner != last_owner {
+            ui_draw_text(r, body.x, y, resident_name(task.owner), 14.0, brief_accent, interface_face())
+            y = y + 21.0
+            last_owner = task.owner
+        }
+        let met = request_met(task.rule)
+        let color = brief_ink
+        if met { color = mint_ink }
+        draw_task_mark(r, body.x + 6.0, y + 9.0, met, color)
+        let row_h = ui_draw_text_wrapped(r, body.x + 19.0, y, body.w - 28.0, request_text(task.rule), 14.0, color, interface_face())
+        y = y + row_h + 6.0
+    }
+    if conflicts.mask != 0 {
+        let warning = translate("移开红色斜纹标记的重叠家具。", "Move the striped items apart.")
+        y = y + ui_draw_text_wrapped(r, body.x, y + 3.0, body.w - 8.0, warning, 14.0, conflict_ink, interface_face()) + 8.0
+    }
+    ui_pop_clip(r)
+    brief_scroll_limit = maximum(0.0, (y + brief_scroll - body.y - body.h) as f32) as f64
+    if brief_scroll > brief_scroll_limit { brief_scroll = brief_scroll_limit }
+    if brief_scroll_limit > 0.0 {
+        let thumb_h = body.h * body.h / (body.h + brief_scroll_limit)
+        let thumb_y = body.y + (body.h - thumb_h) * brief_scroll / brief_scroll_limit
+        ui_fill_round_rect(r, body.x + body.w - 3.0, thumb_y, 3.0, thumb_h, 1.5, brief_accent, 0.65)
+    }
+
+    if level_index > 0 {
+        brief_button(r, layout.previous, translate("上一关", "Previous"), false, mx, my, 1.0)
+    }
+    brief_button(r, layout.restart, translate("重玩", "Restart"), false, mx, my, 1.0)
+    if room_can_advance() {
+        brief_button(r, layout.next, translate("下一关", "Next"), false, mx, my, 1.0)
+    }
+    brief_button(r, layout.close, translate("继续", "Continue"), true, mx, my, 1.0)
+}

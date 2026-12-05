@@ -1,0 +1,95 @@
+use std
+use ui
+
+struct completion_layout {
+    panel: ui_rect,
+    edit: ui_rect,
+    next: ui_rect
+}
+
+let completion_open = false
+let completion_start: f64 = 0.0
+let confetti_colors = [0xff7674ffu, 0xffd784d5u, 0xffffb35eu, 0xffa5cf67u, 0xff65ceffu, 0xff93a5ffu]
+
+fn completion_layout_for(width: f64, height: f64, now: f64) completion_layout {
+    let w = minimum(430.0, (width - 28.0) as f32) as f64
+    let lift = 24.0 * (1.0 - smooth_unit(((now - completion_start) / 0.26) as f32) as f64)
+    let panel = ui_rect { (width - w) * 0.5, (height - 232.0) * 0.5 + lift, w, 232.0 }
+    let y = panel.y + panel.h - 64.0
+    let edit = ui_rect { panel.x + 18.0, y, w - 36.0, 46.0 }
+    let next = ui_rect { 0.0, 0.0, 0.0, 0.0 }
+    if room_can_advance() {
+        edit.w = (edit.w - 10.0) * 0.5
+        next = ui_rect { edit.x + edit.w + 10.0, y, edit.w, edit.h }
+    }
+    return completion_layout { panel, edit, next }
+}
+
+fn draw_confetti(r: ref ui_renderer, elapsed: f64) {
+    if elapsed < 0.0 || elapsed >= 2.8 { return }
+    let bounds = ui_surface_rect(r)
+    let fade = 1.0 - smooth_unit(((elapsed - 1.65) / 1.15) as f32) as f64
+    for i in 0 to 144 {
+        let seed = (i * 13 + level_index * 2411) as u32
+        let t = elapsed - random(seed + 1u) as f64 * 0.23
+        if t < 0.0 { continue }
+        let spread = random(seed + 2u) as f64
+        let speed = 0.28 + random(seed + 3u) as f64 * 0.69
+        let drift = random(seed + 4u) as f64 - 0.5
+        let side = i % 4
+        let x = bounds.x + bounds.w * spread
+        let y = bounds.y - 8.0
+        let vx = bounds.w * drift * 0.42
+        let vy = bounds.h * speed
+        if side < 2 {
+            x = bounds.x - 8.0
+            vx = bounds.w * speed
+            if side == 1 {
+                x = bounds.x + bounds.w + 8.0
+                vx = -vx
+            }
+            y = bounds.y + bounds.h * spread
+            vy = bounds.h * (drift * 0.62 - 0.16)
+        } else if side == 3 {
+            y = bounds.y + bounds.h + 8.0
+            vy = -bounds.h * (speed + 0.2)
+        }
+        x = x + vx * t + 13.0 * sin(t * 6.0 + spread * 12.0) * t
+        y = y + (vy + bounds.h * 0.33 * t) * t
+        if x < bounds.x - 12.0 || x > bounds.x + bounds.w + 12.0 || y < bounds.y - 12.0 || y > bounds.y + bounds.h + 12.0 { continue }
+        let angle = spread * 6.28 + drift * 17.0 * t
+        let half_length = 3.0 + random(seed + 5u) as f64 * 5.0
+        let half_width = 1.2 + 2.5 * abs(cos(t * 11.0 + spread * 13.0))
+        let dx = cos(angle) * half_length
+        let dy = sin(angle) * half_length
+        let nx = -sin(angle) * half_width
+        let ny = cos(angle) * half_width
+        let color_index = (random_bits(seed) % confetti_colors.size as u32) as i32
+        let color = brief_fade(confetti_colors[color_index], fade)
+        ui_fill_triangle(r, x - dx - nx, y - dy - ny, x + dx - nx, y + dy - ny, x + dx + nx, y + dy + ny, color, 0.0)
+        ui_fill_triangle(r, x - dx - nx, y - dy - ny, x + dx + nx, y + dy + ny, x - dx + nx, y - dy + ny, color, 0.0)
+    }
+}
+
+fn draw_completion(r: ref ui_renderer, now: f64, mx: f64, my: f64) {
+    let layout = completion_layout_for(ui_canvas_width(r) as f64, ui_canvas_height(r) as f64, now)
+    let panel = layout.panel
+    let cx = panel.x + panel.w * 0.5
+    ui_fill_surface(r, 0x602a2129u)
+    draw_confetti(r, now - completion_start)
+    floating_card(r, panel, 22.0)
+    ui_fill_circle(r, cx, panel.y + 42.0, 21.0, mint, 0.8)
+    let check = [cx - 9.0, panel.y + 42.0, cx - 2.5, panel.y + 48.0, cx + 9.0, panel.y + 36.0]
+    ui_stroke_polyline(r, check, 3, 3.0, mint_ink, 0.65)
+    let face = interface_face()
+    let title = translate("任务完成", "Room complete")
+    let title_w = ui_text_width(r, title, 28.0, face)
+    ui_draw_text(r, cx - title_w * 0.5, panel.y + 67.0, title, 28.0, ink, face)
+    let detail = level_title(level_index)
+    let detail_w = ui_text_width(r, detail, 16.0, face)
+    ui_draw_text(r, cx - detail_w * 0.5, panel.y + 115.0, detail, 16.0, muted_ink, face)
+    editor_button(r, layout.edit, translate("继续编辑", "Keep editing"), layout.next.w == 0.0, !touch_mode && in_rect(layout.edit, mx, my))
+    if layout.next.w > 0.0 {
+        editor_button(r, layout.next, translate("下一关", "Next room"), true, !touch_mode && in_rect(layout.next, mx, my))
+    }
+}

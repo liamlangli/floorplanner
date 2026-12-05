@@ -1,6 +1,107 @@
 use std
 use simd
 
+fn verify_level_selection() {
+    let menu = level_menu_layout_for(402.0, 800.0)
+    let first = menu.cards[0]
+    let second = menu.cards[1]
+    let final = menu.cards[level_total - 1]
+    assert selectable_level_at(menu, first.x + 8.0, first.y + 8.0) == 0
+    assert selectable_level_at(menu, second.x + 8.0, second.y + 8.0) == no_level
+    assert selectable_level_at(menu, first.x - 1.0, first.y + 8.0) == no_level
+    assert final.y + final.h <= 800.0
+}
+
+fn verify_brief_playback() {
+    level_index = 1
+    chinese_ui = true
+    assert brief_visible_text("靠窗坐", 0.04) == "靠"
+    chinese_ui = false
+    assert brief_visible_text("Move the chair", 0.18) == "Move "
+
+    brief_open = true
+    start_brief_playback(10.0)
+    let requests = level_requests(level_index)
+    let playback = level_brief_layout(440.0, 863.0)
+    assert brief_card_amount(10.0) == 0.0
+    let opening_card = brief_card_amount(10.2)
+    assert opening_card > 0.0 && opening_card < 1.0
+    let moving = brief_slide_card(playback, opening_card)
+    assert moving.panel.y > playback.panel.y
+    assert moving.body.y - moving.panel.y == playback.body.y - playback.panel.y
+    let panel_tap = brief_action_at(playback, true, playback.body.x + 10.0, playback.body.y + 10.0)
+    assert panel_tap
+    assert brief_action_at(playback, true, playback.panel.x + 10.0, playback.panel.y + playback.panel.h - 10.0)
+    assert !brief_action_at(playback, true, playback.previous.x + 10.0, playback.previous.y + 10.0)
+    assert !brief_action_at(playback, false, playback.body.x + 10.0, playback.body.y + 10.0)
+    assert brief_speaker(requests) == resident_leo && brief_entry_start == 10.0 && !brief_speaker_on_right
+    update_brief_playback(10.1, panel_tap)
+    assert brief_line == 0
+    assert brief_visible_text(brief_spoken_text(requests), 10.1 - brief_line_start) == brief_spoken_text(requests)
+    update_brief_playback(10.2, panel_tap)
+    assert brief_line == 1 && brief_entry_start == 10.0 && brief_outgoing_speaker == -1
+    assert brief_expression(requests, resident_leo, 0.0, 1.0) == 1
+    update_brief_playback(20.0, false)
+    assert brief_line == 2 && brief_speaker(requests) == resident_leo
+    assert brief_expression(requests, resident_leo, 0.5, 1.0) == 2
+    assert brief_expression(requests, resident_leo, 2.0, 1.0) == 3
+    update_brief_playback(30.0, false)
+    assert brief_line == 3 && brief_speaker(requests) == resident_june && brief_entry_start == 30.0
+    assert brief_speaker_on_right && brief_outgoing_speaker == resident_leo
+    assert brief_card_amount(30.0) == 1.0
+    assert brief_line_start == 30.0
+    assert brief_expression(requests, resident_june, -0.1, 1.0) == 0
+    update_brief_playback(40.0, false)
+    update_brief_playback(50.0, false)
+    assert brief_line == requests.size && brief_open
+
+    assert playback.previous.y + playback.previous.h < playback.panel.y
+    assert playback.body.y + playback.body.h < playback.close.y
+    assert playback.close.w == 44.0 && playback.close.h == 44.0
+    assert playback.close.y + playback.close.h < playback.panel.y + playback.panel.h
+    assert playback.panel.y + playback.panel.h == 849.0
+    let landscape = level_brief_layout(874.0, 370.0)
+    assert landscape.panel.y + landscape.panel.h == 356.0
+    assert landscape.panel.x * 2.0 + landscape.panel.w == 874.0
+    update_brief_playback(50.0, true)
+    assert brief_open && brief_exit_start == 50.0
+    let closing_card = brief_card_amount(50.17)
+    assert closing_card > 0.0 && closing_card < 1.0
+    update_brief_playback(50.5, false)
+    assert !brief_open && !brief_playing
+    show_level_brief(true)
+    close_brief_playback(brief_card_start + brief_entry_seconds)
+    update_brief_playback(brief_exit_start + brief_exit_seconds + 0.01, false)
+    assert !brief_open && !brief_playing
+    show_level_brief(false)
+    assert brief_open && !brief_playing
+    brief_open = false
+    chinese_ui = true
+    level_index = 0
+}
+
+fn verify_layouts_survive_switching() {
+    reset_puzzle(0)
+    place_furniture(table_item, 0.40, 0.15)
+    assert rotate_piece(table_item, 0.2)
+    assert move_wall_mount(art_item, right_wall, 0.30, 1.65)
+    let table = piece_position(table_item)
+    let angle = item_yaw[table_item]
+    let art = model_position(art_item)
+    change_puzzle(1)
+    assert level_index == 1 && accent_finish == sage_paint
+    assert item_x[table_item] != table.x
+    change_puzzle(0)
+    assert level_index == 0 && accent_finish == plaster
+    assert item_x[table_item] == table.x && item_z[table_item] == table.z
+    assert item_yaw[table_item] == angle
+    assert art_wall == right_wall && art_y == art.y
+    reset_puzzle(0)
+    change_puzzle(1)
+    change_puzzle(0)
+    assert item_x[table_item] != table.x && art_wall == back_wall
+}
+
 fn verify_primitive_collisions() {
     let box = primitive { make_float3(0, 0, 0), make_float3(0.5, 0.5, 0.5), 0.1, 1, 0, linen }
     let other = box
@@ -108,8 +209,11 @@ fn verify_expanded_puzzles() {
         build_room()
         assert conflicts.mask == 0
         assert requests_met(index) == level_requests(index).size
-        register_solution()
+        assert register_solution()
         assert complete_levels[index]
+        let result = completion_layout_for(380.0, 800.0, 1.0)
+        assert (result.next.w > 0.0) == (index + 1 < level_total)
+        assert !register_solution()
         reset_puzzle(index)
         build_room()
         assert complete_levels[index] && requests_met(index) < level_requests(index).size
@@ -121,6 +225,8 @@ fn verify_expanded_puzzles() {
 }
 
 fn main() {
+    verify_level_selection()
+    verify_brief_playback()
     verify_primitive_collisions()
     assert viewport_trace_extent(1) == 1
     assert viewport_trace_extent(1360) == 907
@@ -162,42 +268,36 @@ fn main() {
     build_room()
     let desktop_preview = ui_rect { 0.0, 0.0, 1360.0, 855.0 }
     let layout = editor_layout(desktop_preview, 1360.0, 855.0)
-    assert !layout.compact && layout.brief_docked_right
+    assert !layout.compact
     assert layout.preview.x == 0.0 && layout.preview.y == 0.0
     assert layout.preview.w == 1360.0 && layout.preview.h == 855.0
-    assert !over_hud(layout, 600.0, 440.0)
-    assert !over_hud(layout, 350.0, 830.0)
-    let brief_x = layout.brief.x + 20.0
-    let brief_y = layout.brief.y + 20.0
-    assert over_hud(layout, brief_x, brief_y)
-    show_brief = false
-    let collapsed = editor_layout(desktop_preview, 1360.0, 855.0)
-    assert !over_hud(collapsed, brief_x, brief_y)
-    assert collapsed.preview.w == layout.preview.w
-    show_brief = true
+    let chips = [task_chip { task_progress, "Tasks 0/2", ui_rect { 18.0, 71.0, 90.0, task_chip_height } }]
+    assert over_hud(layout, chips, 40.0, 80.0)
+    assert !over_hud(layout, chips, 600.0, 440.0)
+    assert !over_hud(layout, chips, 1200.0, 220.0)
 
     // Portrait phone layout with safe-area offset preserved in preview.
     let phone_portrait_surface = ui_rect { 0.0, -59.0, 440.0, 956.0 }
     let portrait = editor_layout(phone_portrait_surface, 440.0, 863.0)
-    assert portrait.compact && portrait.has_brief && !portrait.brief_docked_right
+    assert portrait.compact
     assert portrait.preview.y == -59.0 && portrait.preview.h == 956.0
-    assert portrait.brief.y > portrait.toolbar.y + portrait.toolbar.h
-    assert portrait.brief.y + portrait.brief.h < portrait.render_stats.y
     assert portrait.save_option.h > 0.0 && portrait.rotate_left_button.w > 0.0
-    assert portrait.rotate_left_button.y + portrait.rotate_left_button.h <= portrait.brief.y
     assert portrait.save_button.w >= 24.0 && portrait.save_button.x > portrait.reset_button.x + portrait.reset_button.w
-    assert portrait.lighting_button.x > portrait.brief_button.x + portrait.brief_button.w
+    assert portrait.lighting_button.x > portrait.save_button.x + portrait.save_button.w
     assert portrait.settings_button.x > portrait.lighting_button.x + portrait.lighting_button.w
     assert portrait.settings_button.x + portrait.settings_button.w < portrait.toolbar.x + portrait.toolbar.w
 
-    // Landscape phone layout.
+    // The brief footer remains within the safe area even in landscape.
     let phone_land_surface = ui_rect { -59.0, 0.0, 956.0, 419.0 }
     let landscape = editor_layout(phone_land_surface, 838.0, 419.0)
-    assert landscape.compact && landscape.has_brief && landscape.brief_docked_right
+    assert landscape.compact
     assert landscape.preview.x == -59.0 && landscape.preview.w == 956.0
-    assert landscape.brief.y > landscape.toolbar.y + landscape.toolbar.h
-    assert landscape.brief.y + landscape.brief.h < landscape.render_stats.y
     assert landscape.save_option.h > 0.0
+    let dialog = level_brief_layout(838.0, 419.0)
+    assert dialog.panel.y > 0.0 && dialog.panel.y + dialog.panel.h < 419.0
+    assert dialog.body.y + dialog.body.h < dialog.close.y
+    assert dialog.close.x > dialog.next.x + dialog.next.w
+    assert dialog.close.y + dialog.close.h < dialog.panel.y + dialog.panel.h
     assert requests_met(0) == 0
     let origin = make_float2(30.0, 40.0)
     assert within_click_radius(origin, make_float2(30.0, 40.0))
@@ -233,7 +333,7 @@ fn main() {
     assert primitive_outline_proximity(ray { make_float3(0, 0, 0), make_float3(0, 0, -1) }, outline_sphere, 0.5, 1000.0, 5.0).pixels < 0.05
     assert abs(primitive_outline_proximity(ray { make_float3(0.515, 0, 0), make_float3(0, 0, -1) }, outline_sphere, 0.5, 1000.0, 5.0).pixels - 3.0) < 0.35
     assert primitive_outline_proximity(ray { make_float3(2.0, 0, 0), make_float3(0, 0, -1) }, outline_sphere, 0.5, 1000.0, 5.0).pixels > 100.0
-    register_solution()
+    assert !register_solution()
     assert !complete_levels[0] && furthest_level == 0
     assert apply_drag(table_item, make_float3(-0.20, 0, 0.50))
     assert request_met(table_on_rug)
@@ -244,13 +344,20 @@ fn main() {
     build_room()
     assert (conflicts.mask & (face_bit(sofa_item) | face_bit(table_item))) == (face_bit(sofa_item) | face_bit(table_item))
     assert (conflicts.mask & face_bit(rug_item)) == 0
-    register_solution()
+    assert !register_solution()
     assert !complete_levels[0] && furthest_level == 0
     place_furniture(sofa_item, home_x[sofa_item], home_z[sofa_item])
     build_room()
     assert conflicts.mask == 0 && request_met(table_on_rug)
-    register_solution()
+    assert register_solution()
     assert complete_levels[0] && furthest_level == 1
+    place_furniture(sofa_item, item_x[table_item], item_z[table_item])
+    build_room()
+    assert conflicts.mask != 0 && room_can_advance()
+    place_furniture(sofa_item, home_x[sofa_item], home_z[sofa_item])
+    build_room()
+    assert conflicts.mask == 0 && requests_met(0) == 2
+    assert !register_solution()
     reset_puzzle(0)
     build_room()
     assert requests_met(0) == 0 && furthest_level == 1
@@ -315,5 +422,6 @@ fn main() {
     assert complete_levels[level_index] && requests_met(level_index) == english_requests.size
     chinese_ui = true
     verify_expanded_puzzles()
+    verify_layouts_survive_switching()
     print("All eight puzzles solved, including recessed corners, doorways and sequential unlocks.\n")
 }

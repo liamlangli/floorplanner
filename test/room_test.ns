@@ -5,6 +5,37 @@ use shader
 
 lit probe_count = 21
 
+fn test_plaster_varies_along_roof_diagonals() {
+    let point = make_float3(0.125, 3.0, -1.25)
+    // The old plaster projection only used height and x + z.
+    let along_roof = make_float3(0.25, 0, -0.25)
+    for side in 0 to 2 {
+        let normal = make_float3(0, 2 * side - 1, 0)
+        let first = material_at_surface(plaster, point, normal, 0, 0, 1, 0, 0, 0, 0)
+        let second = material_at_surface(plaster, add3(point, along_roof), normal, 0, 0, 1, 0, 0, 0, 0)
+        assert abs(first.albedo.x - second.albedo.x) > 0.0001
+    }
+}
+
+fn test_upholstery_varies_along_side_diagonals() {
+    let finishes = [linen, olive, terracotta]
+    let point = make_float3(0.125, 0.375, -1.25)
+    // The old projection mapped each pair to identical texture coordinates.
+    let side_x = make_float3(1, 0, 0)
+    let along_x_face = make_float3(0, 0.0625, -0.0625)
+    let side_z = make_float3(0, 0, 1)
+    let along_z_face = make_float3(-0.0625, 0.0625, 0)
+    for index in 0 to finishes.size {
+        let finish = finishes[index]
+        let x1 = material_at_surface(finish, point, side_x, 0, 0, 1, 0, 0, 0, 0)
+        let x2 = material_at_surface(finish, add3(point, along_x_face), side_x, 0, 0, 1, 0, 0, 0, 0)
+        let z1 = material_at_surface(finish, point, side_z, 0, 0, 1, 0, 0, 0, 0)
+        let z2 = material_at_surface(finish, add3(point, along_z_face), side_z, 0, 0, 1, 0, 0, 0, 0)
+        assert abs(x1.albedo.x - x2.albedo.x) > 0.0001
+        assert abs(z1.albedo.x - z2.albedo.x) > 0.0001
+    }
+}
+
 fn cs_visibility_probe() void {
     let index = shader_global_id_x()
     if index >= probe_count { return }
@@ -341,6 +372,8 @@ fn verify_radiance_cascades() {
 }
 
 fn main() {
+    test_plaster_varies_along_roof_diagonals()
+    test_upholstery_varies_along_side_diagonals()
     init_plan()
     let room = current_room()
     let southeast = camera_cut_mask(make_float3(8, 8, 8), room)
